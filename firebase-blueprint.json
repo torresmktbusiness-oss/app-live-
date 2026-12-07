@@ -1,0 +1,305 @@
+{
+  "entities": {
+    "FreeConsumption": {
+      "title": "FreeConsumption",
+      "description": "Tracks free usage quota (playback seconds and forward scrolls) and enforcement status for a visitor or authenticated user.",
+      "type": "object",
+      "properties": {
+        "actorId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Unique identifier of the authenticated user or anonymous visitor."
+        },
+        "actorType": {
+          "type": "string",
+          "enum": ["user", "visitor"],
+          "description": "Whether the actor is an authenticated user or anonymous visitor."
+        },
+        "userId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID when linked to an authenticated account."
+        },
+        "accumulatedSeconds": {
+          "type": "number",
+          "description": "Total effective playback seconds accumulated across streams."
+        },
+        "scrollCount": {
+          "type": "integer",
+          "description": "Total confirmed forward stream advances."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["free", "blocked", "subscribed"],
+          "description": "Current access state."
+        },
+        "startedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Timestamp when free consumption began."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Timestamp of last consumption update."
+        }
+      },
+      "required": [
+        "actorId",
+        "actorType",
+        "accumulatedSeconds",
+        "scrollCount",
+        "status",
+        "startedAt",
+        "updatedAt"
+      ]
+    },
+    "Subscription": {
+      "title": "Subscription",
+      "description": "Verified payment-backed subscription record granting unlimited access until expiresAt.",
+      "type": "object",
+      "properties": {
+        "subscriptionId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "actorId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "userId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "planId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "planName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "amount": {
+          "type": "number"
+        },
+        "currency": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 8
+        },
+        "interval": {
+          "type": "string",
+          "enum": ["weekly", "monthly", "quarterly", "annual"]
+        },
+        "status": {
+          "type": "string",
+          "enum": ["pending", "active", "expired", "canceled"]
+        },
+        "activatedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "expiresAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "subscriptionId",
+        "actorId",
+        "planId",
+        "planName",
+        "amount",
+        "currency",
+        "interval",
+        "status",
+        "activatedAt",
+        "expiresAt",
+        "updatedAt"
+      ]
+    },
+    "SubscriptionPlan": {
+      "title": "SubscriptionPlan",
+      "description": "Configurable subscription plan managed from the admin panel.",
+      "type": "object",
+      "properties": {
+        "planId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "description": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 240
+        },
+        "price": {
+          "type": "number"
+        },
+        "currency": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 8
+        },
+        "interval": {
+          "type": "string",
+          "enum": ["weekly", "monthly", "quarterly", "annual"]
+        },
+        "durationDays": {
+          "type": "integer"
+        },
+        "active": {
+          "type": "boolean"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "planId",
+        "name",
+        "description",
+        "price",
+        "currency",
+        "interval",
+        "durationDays",
+        "active",
+        "updatedAt"
+      ]
+    },
+    "PlatformSettings": {
+      "title": "PlatformSettings",
+      "description": "Editable free-tier quota configuration.",
+      "type": "object",
+      "properties": {
+        "timeLimitMinutes": {
+          "type": "number"
+        },
+        "scrollLimitCount": {
+          "type": "integer"
+        },
+        "timeLimitEnabled": {
+          "type": "boolean"
+        },
+        "scrollLimitEnabled": {
+          "type": "boolean"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "timeLimitMinutes",
+        "scrollLimitCount",
+        "timeLimitEnabled",
+        "scrollLimitEnabled",
+        "updatedAt"
+      ]
+    },
+    "UserPrivateInfo": {
+      "title": "UserPrivateInfo",
+      "description": "Isolated PII document for authenticated users.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 254
+        },
+        "displayName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["userId", "email", "createdAt", "updatedAt"]
+    },
+    "AdminUser": {
+      "title": "AdminUser",
+      "description": "Admin role assignment document.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 254
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "email", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/free_consumption/{actorId}": {
+      "schema": { "$ref": "#/entities/FreeConsumption" },
+      "description": "Consumption tracking records per user or visitor."
+    },
+    "/subscriptions/{subscriptionId}": {
+      "schema": { "$ref": "#/entities/Subscription" },
+      "description": "Payment-verified user subscriptions."
+    },
+    "/plans/{planId}": {
+      "schema": { "$ref": "#/entities/SubscriptionPlan" },
+      "description": "Configurable subscription plans."
+    },
+    "/settings/global": {
+      "schema": { "$ref": "#/entities/PlatformSettings" },
+      "description": "Global paywall and quota configuration."
+    },
+    "/users/{userId}/private/info": {
+      "schema": { "$ref": "#/entities/UserPrivateInfo" },
+      "description": "PII-isolated private profile data."
+    },
+    "/admins/{uid}": {
+      "schema": { "$ref": "#/entities/AdminUser" },
+      "description": "Admin access registry."
+    }
+  }
+}

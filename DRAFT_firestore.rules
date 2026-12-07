@@ -1,0 +1,217 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Hardened global primitives
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isVerifiedUser() && request.auth.uid == userId;
+    }
+
+    function isAdmin() {
+      return isVerifiedUser() && (
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid)) ||
+        request.auth.token.email == 'leonardotvnovalimoeiro@gmail.com'
+      );
+    }
+
+    // Validation Blueprints
+    function isValidConsumption(data) {
+      return data.keys().hasAll(['actorId', 'actorType', 'accumulatedSeconds', 'scrollCount', 'status', 'startedAt', 'updatedAt'])
+        && data.keys().hasOnly(['actorId', 'actorType', 'userId', 'accumulatedSeconds', 'scrollCount', 'status', 'startedAt', 'updatedAt'])
+        && isValidId(data.actorId)
+        && data.actorType in ['user', 'visitor']
+        && (!('userId' in data) || isValidId(data.userId))
+        && data.accumulatedSeconds is number
+        && data.accumulatedSeconds >= 0
+        && data.accumulatedSeconds <= 864000
+        && data.scrollCount is int
+        && data.scrollCount >= 0
+        && data.scrollCount <= 100000
+        && data.status in ['free', 'blocked', 'subscribed']
+        && data.startedAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSubscription(data) {
+      return data.keys().hasAll(['subscriptionId', 'actorId', 'planId', 'planName', 'amount', 'currency', 'interval', 'status', 'activatedAt', 'expiresAt', 'updatedAt'])
+        && data.keys().hasOnly(['subscriptionId', 'actorId', 'userId', 'planId', 'planName', 'amount', 'currency', 'interval', 'status', 'activatedAt', 'expiresAt', 'updatedAt'])
+        && isValidId(data.subscriptionId)
+        && isValidId(data.actorId)
+        && (!('userId' in data) || isValidId(data.userId))
+        && isValidId(data.planId)
+        && data.planName is string && data.planName.size() >= 1 && data.planName.size() <= 100
+        && data.amount is number && data.amount >= 0 && data.amount <= 100000
+        && data.currency is string && data.currency.size() >= 3 && data.currency.size() <= 8
+        && data.interval in ['weekly', 'monthly', 'quarterly', 'annual']
+        && data.status in ['pending', 'active', 'expired', 'canceled']
+        && data.activatedAt is timestamp
+        && data.expiresAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPlan(data) {
+      return data.keys().hasAll(['planId', 'name', 'description', 'price', 'currency', 'interval', 'durationDays', 'active', 'updatedAt'])
+        && data.keys().hasOnly(['planId', 'name', 'description', 'price', 'currency', 'interval', 'durationDays', 'active', 'updatedAt'])
+        && isValidId(data.planId)
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 80
+        && data.description is string && data.description.size() >= 1 && data.description.size() <= 240
+        && data.price is number && data.price > 0 && data.price <= 100000
+        && data.currency is string && data.currency.size() >= 3 && data.currency.size() <= 8
+        && data.interval in ['weekly', 'monthly', 'quarterly', 'annual']
+        && data.durationDays is int && data.durationDays >= 1 && data.durationDays <= 3650
+        && data.active is bool
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSettings(data) {
+      return data.keys().hasAll(['timeLimitMinutes', 'scrollLimitCount', 'timeLimitEnabled', 'scrollLimitEnabled', 'updatedAt'])
+        && data.keys().hasOnly(['timeLimitMinutes', 'scrollLimitCount', 'timeLimitEnabled', 'scrollLimitEnabled', 'updatedAt'])
+        && data.timeLimitMinutes is number && data.timeLimitMinutes >= 0.1 && data.timeLimitMinutes <= 1440
+        && data.scrollLimitCount is int && data.scrollLimitCount >= 1 && data.scrollLimitCount <= 1000
+        && data.timeLimitEnabled is bool
+        && data.scrollLimitEnabled is bool
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidUserPrivateInfo(data, userId) {
+      return data.keys().hasAll(['userId', 'email', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['userId', 'email', 'displayName', 'createdAt', 'updatedAt'])
+        && isValidId(data.userId)
+        && data.userId == userId
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 254
+        && (!('displayName' in data) || (data.displayName is string && data.displayName.size() <= 120))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAdminUser(data, uid) {
+      return data.keys().hasAll(['uid', 'email', 'createdAt'])
+        && data.keys().hasOnly(['uid', 'email', 'createdAt'])
+        && isValidId(data.uid)
+        && data.uid == uid
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 254
+        && data.createdAt is timestamp;
+    }
+
+    // Connection validation document
+    match /test/connection {
+      allow get: if true;
+    }
+
+    // Free Consumption Records (strictly monotonic for owners; full control for admins)
+    match /free_consumption/{actorId} {
+      allow get: if isValidId(actorId) && (isOwner(actorId) || isAdmin());
+      allow list: if isAdmin() || (isVerifiedUser() && resource.data.userId == request.auth.uid);
+
+      allow create: if isValidId(actorId)
+        && isValidConsumption(incoming())
+        && (
+          isAdmin() ||
+          (
+            isOwner(actorId)
+            && incoming().actorId == request.auth.uid
+            && incoming().actorType == 'user'
+            && (!('userId' in incoming()) || incoming().userId == request.auth.uid)
+            && incoming().status in ['free', 'blocked']
+            && incoming().startedAt == request.time
+            && incoming().updatedAt == request.time
+          )
+        );
+
+      allow update: if isValidId(actorId)
+        && isValidConsumption(incoming())
+        && (
+          isAdmin() ||
+          (
+            isOwner(actorId)
+            && existing().status == 'free'
+            && incoming().actorId == existing().actorId
+            && incoming().actorType == existing().actorType
+            && incoming().startedAt == existing().startedAt
+            && incoming().updatedAt == request.time
+            && incoming().accumulatedSeconds >= existing().accumulatedSeconds
+            && incoming().scrollCount >= existing().scrollCount
+            && incoming().status in ['free', 'blocked']
+            && incoming().diff(existing()).affectedKeys().hasOnly(['accumulatedSeconds', 'scrollCount', 'status', 'updatedAt'])
+          )
+        );
+
+      allow delete: if isAdmin() && isValidId(actorId);
+    }
+
+    // Subscriptions (read-only for owner; writes strictly restricted to admin)
+    match /subscriptions/{subscriptionId} {
+      allow get: if isValidId(subscriptionId) && (isAdmin() || (isVerifiedUser() && existing().userId == request.auth.uid));
+      allow list: if isAdmin() || (isVerifiedUser() && resource.data.userId == request.auth.uid);
+      allow create, update: if isValidId(subscriptionId) && isAdmin() && isValidSubscription(incoming());
+      allow delete: if isValidId(subscriptionId) && isAdmin();
+    }
+
+    // Subscription Plans (readable by signed-in or visitors; writable by admin only)
+    match /plans/{planId} {
+      allow get: if isValidId(planId);
+      allow list: if true;
+      allow create, update: if isValidId(planId) && isAdmin() && isValidPlan(incoming());
+      allow delete: if isValidId(planId) && isAdmin();
+    }
+
+    // Global Settings (readable for paywall limits; writable by admin only)
+    match /settings/{settingId} {
+      allow get: if settingId == 'global';
+      allow list: if false;
+      allow create, update: if settingId == 'global' && isAdmin() && isValidSettings(incoming());
+      allow delete: if false;
+    }
+
+    // PII-isolated User Private Info
+    match /users/{userId}/private/info {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if false;
+      allow create: if isValidId(userId)
+        && (isOwner(userId) || isAdmin())
+        && isValidUserPrivateInfo(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(userId)
+        && (isOwner(userId) || isAdmin())
+        && isValidUserPrivateInfo(incoming(), userId)
+        && incoming().userId == existing().userId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['email', 'displayName', 'updatedAt']);
+      allow delete: if isValidId(userId) && isAdmin();
+    }
+
+    // Admin Registry
+    match /admins/{uid} {
+      allow get: if isValidId(uid) && (isOwner(uid) || isAdmin());
+      allow list: if isAdmin();
+      allow create, update: if isValidId(uid) && isAdmin() && isValidAdminUser(incoming(), uid);
+      allow delete: if isValidId(uid) && isAdmin();
+    }
+  }
+}

@@ -1,0 +1,808 @@
+import crypto from 'crypto';
+import fs from 'fs';
+import path from 'path';
+import type {
+  AccessStateResponse,
+  AdminOverviewResponse,
+  ConsumptionRecord,
+  PlanConfig,
+  PlatformSettings,
+  SubscriptionInterval,
+  SubscriptionRecord,
+} from '../src/shared/types.ts';
+
+interface PendingOrder {
+  orderId: string;
+  checkoutToken: string;
+  actorId: string;
+  actorType: 'user' | 'visitor';
+  userId?: string;
+  email?: string;
+  displayName?: string;
+  planId: string;
+  planName: string;
+  amount: number;
+  currency: string;
+  interval: SubscriptionInterval;
+  durationDays: number;
+  status: 'pending' | 'paid' | 'failed';
+  createdAt: string;
+  updatedAt: string;
+}
+
+interface DatabaseSchema {
+  schemaVersion?: number;
+  settings: PlatformSettings;
+  plans: PlanConfig[];
+  consumptions: Record<string, ConsumptionRecord>;
+  subscriptions: Record<string, SubscriptionRecord>;
+  orders: Record<string, PendingOrder>;
+  processedScrollIds: Record<string, string[]>;
+  lastTickAtMs: Record<string, number>;
+  visitorLinks: Record<string, string>; // visitorId -> userId
+  admins: string[];
+}
+
+const DATA_DIR = path.resolve(process.cwd(), '.data');
+const DB_FILE = path.join(DATA_DIR, 'dramaslive-store.json');
+const LEGACY_DB_FILE = path.join(DATA_DIR, 'velvetlive-store.json');
+
+const BOOTSTRAP_ADMIN_EMAIL = 'leonardotvnovalimoeiro@gmail.com';
+
+const DEFAULT_SETTINGS: PlatformSettings = {
+  timeLimitMinutes: 1,
+  scrollLimitCount: 20,
+  timeLimitEnabled: true,
+  scrollLimitEnabled: false,
+  updatedAt: new Date().toISOString(),
+};
+
+const DEFAULT_PLANS: PlanConfig[] = [
+  {
+    planId: 'plan_unlock',
+    name: 'Liberação Acesso Completo',
+    description: 'Acesso imediato e ilimitado a todas as transmissões ao vivo sem interrupções.',
+    price: 19.9,
+    currency: 'BRL',
+    interval: 'monthly',
+    durationDays: 30,
+    active: true,
+    isRetentionOffer: false,
+    updatedAt: new Date().toISOString(),
+  },
+];
+
+// Per-actor mutex queue to guarantee strict atomicity on concurrent requests
+const actorLocks = new Map<string, Promise<unknown>>();
+
+export function withActorLock<T>(actorKey: string, task: () => Promise<T> | T): Promise<T> {
+  const prev = actorLocks.get(actorKey) ?? Promise.resolve();
+  const next = prev.then(() => task(), () => task());
+  const settled = next.then(
+    () => undefined,
+    () => undefined
+  );
+  actorLocks.set(actorKey, settled);
+  settled.then(() => {
+    if (actorLocks.get(actorKey) === settled) {
+      actorLocks.delete(actorKey);
+    }
+  });
+  return next;
+}
+
+class StoreManager {
+  private db: DatabaseSchema;
+
+  constructor() {
+    this.db = this.load();
+  }
+
+  private load(): DatabaseSchema {
+    try {
+      const sourceFile = fs.existsSync(DB_FILE)
+        ? DB_FILE
+        : fs.existsSync(LEGACY_DB_FILE)
+          ? LEGACY_DB_FILE
+          : null;
+
+      if (sourceFile) {
+        const raw = fs.readFileSync(sourceFile, 'utf-8');
+        const parsed = JSON.parse(raw) as Partial<DatabaseSchema>;
+        const hasNewUnlockSchema =
+          Array.isArray(parsed.plans) &&
+          parsed.plans.some((p) => p.planId === 'plan_unlock');
+        const settings = parsed.settings ?? { ...DEFAULT_SETTINGS };
+        const prevVersion = parsed.schemaVersion ?? 1;
+        const needsV3Upgrade = prevVersion < 3;
+
+        if (needsV3Upgrade) {
+          settings.timeLimitMinutes = 1;
+          settings.timeLimitEnabled = true;
+          settings.scrollLimitEnabled = false;
+          settings.updatedAt = new Date().toISOString();
+        }
+
+        const basePlans = hasNewUnlockSchema ? parsed.plans! : [...DEFAULT_PLANS];
+        const plans = needsV3Upgrade
+          ? basePlans.filter((p) => p.planId !== 'plan_retention_10' && !p.isRetentionOffer)
+          : basePlans;
+
+        const loaded: DatabaseSchema = {
+          schemaVersion: 3,
+          settings,
+          plans: plans.length > 0 ? plans : [...DEFAULT_PLANS],
+          consumptions: parsed.consumptions ?? {},
+          subscriptions: parsed.subscriptions ?? {},
+          orders: parsed.orders ?? {},
+          processedScrollIds: parsed.processedScrollIds ?? {},
+          lastTickAtMs: parsed.lastTickAtMs ?? {},
+          visitorLinks: parsed.visitorLinks ?? {},
+          admins: parsed.admins ?? [],
+        };
+
+        if (needsV3Upgrade) {
+          const maxSeconds = Math.max(1, Math.round(settings.timeLimitMinutes * 60));
+          for (const rec of Object.values(loaded.consumptions)) {
+            if (rec.status === 'subscribed') continue;
+            if (rec.accumulatedSeconds >= maxSeconds) {
+              rec.status = 'blocked';
+              rec.blockedReason = 'time_limit';
+            } else {
+              rec.status = 'free';
+              rec.blockedReason = null;
+            }
+            rec.updatedAt = new Date().toISOString();
+          }
+        }
+        return loaded;
+      }
+    } catch (err) {
+      console.error('Failed to read store file, initializing fresh store:', err);
+    }
+    return {
+      schemaVersion: 3,
+      settings: { ...DEFAULT_SETTINGS },
+      plans: [...DEFAULT_PLANS],
+      consumptions: {},
+      subscriptions: {},
+      orders: {},
+      processedScrollIds: {},
+      lastTickAtMs: {},
+      visitorLinks: {},
+      admins: [],
+    };
+  }
+
+  private persist(): void {
+    if (!fs.existsSync(DATA_DIR)) {
+      fs.mkdirSync(DATA_DIR, { recursive: true });
+    }
+    const tmpFile = `${DB_FILE}.${process.pid}.${Date.now()}.tmp`;
+    fs.writeFileSync(tmpFile, JSON.stringify(this.db, null, 2), 'utf-8');
+    fs.renameSync(tmpFile, DB_FILE);
+  }
+
+  public isAdminEmail(email?: string | null, uid?: string | null): boolean {
+    if (email && email.toLowerCase() === BOOTSTRAP_ADMIN_EMAIL.toLowerCase()) {
+      return true;
+    }
+    if (uid && this.db.admins.includes(uid)) {
+      return true;
+    }
+    return false;
+  }
+
+  public getSettings(): PlatformSettings {
+    return { ...this.db.settings };
+  }
+
+  public getPlans(includeInactive = false): PlanConfig[] {
+    return this.db.plans
+      .filter((p) => includeInactive || p.active)
+      .map((p) => ({ ...p }));
+  }
+
+  public resolveActorKey(params: {
+    uid?: string;
+    visitorId?: string;
+  }): { actorId: string; actorType: 'user' | 'visitor' } {
+    if (params.uid) {
+      return { actorId: params.uid, actorType: 'user' };
+    }
+    if (params.visitorId) {
+      const linkedUid = this.db.visitorLinks[params.visitorId];
+      if (linkedUid) {
+        return { actorId: linkedUid, actorType: 'user' };
+      }
+      return { actorId: params.visitorId, actorType: 'visitor' };
+    }
+    const generated = `vis_${crypto.randomBytes(12).toString('hex')}`;
+    return { actorId: generated, actorType: 'visitor' };
+  }
+
+  private ensureConsumption(
+    actorId: string,
+    actorType: 'user' | 'visitor',
+    profile?: { userId?: string; email?: string; displayName?: string }
+  ): ConsumptionRecord {
+    const now = new Date().toISOString();
+    let rec = this.db.consumptions[actorId];
+    if (!rec) {
+      rec = {
+        actorId,
+        actorType,
+        userId: profile?.userId,
+        email: profile?.email,
+        displayName: profile?.displayName,
+        accumulatedSeconds: 0,
+        scrollCount: 0,
+        status: 'free',
+        blockedReason: null,
+        startedAt: now,
+        updatedAt: now,
+      };
+      this.db.consumptions[actorId] = rec;
+    } else {
+      if (profile?.userId && !rec.userId) rec.userId = profile.userId;
+      if (profile?.email && !rec.email) rec.email = profile.email;
+      if (profile?.displayName && !rec.displayName) rec.displayName = profile.displayName;
+    }
+    return rec;
+  }
+
+  public findActiveSubscription(actorId: string, userId?: string): SubscriptionRecord | null {
+    const nowMs = Date.now();
+    let activeSub: SubscriptionRecord | null = null;
+    let changed = false;
+
+    for (const sub of Object.values(this.db.subscriptions)) {
+      const matchesActor = sub.actorId === actorId || (userId && sub.userId === userId);
+      if (!matchesActor) continue;
+
+      if (sub.status === 'active') {
+        const expMs = Date.parse(sub.expiresAt);
+        if (Number.isNaN(expMs) || expMs <= nowMs) {
+          sub.status = 'expired';
+          sub.updatedAt = new Date().toISOString();
+          changed = true;
+        } else {
+          if (!activeSub || Date.parse(sub.expiresAt) > Date.parse(activeSub.expiresAt)) {
+            activeSub = sub;
+          }
+        }
+      }
+    }
+
+    if (changed) {
+      this.persist();
+    }
+
+    return activeSub ? { ...activeSub } : null;
+  }
+
+  private evaluateAndPersist(rec: ConsumptionRecord): AccessStateResponse {
+    const settings = this.db.settings;
+    const maxSeconds = Math.max(1, Math.round(settings.timeLimitMinutes * 60));
+    const maxScrolls = Math.max(1, settings.scrollLimitCount);
+    const activeSub = this.findActiveSubscription(rec.actorId, rec.userId);
+
+    if (activeSub) {
+      rec.status = 'subscribed';
+      rec.blockedReason = null;
+      rec.updatedAt = new Date().toISOString();
+      this.persist();
+      return {
+        allowed: true,
+        consumption: { ...rec },
+        settings: { ...settings },
+        activeSubscription: activeSub,
+        plans: this.getPlans(false),
+        isAdmin: this.isAdminEmail(rec.email, rec.userId),
+        limits: {
+          maxSeconds,
+          remainingSeconds: Number.POSITIVE_INFINITY,
+          maxScrolls,
+          remainingScrolls: Number.POSITIVE_INFINITY,
+        },
+      };
+    }
+
+    // If subscription expired or never existed, evaluate free limits
+    const timeExceeded = settings.timeLimitEnabled && rec.accumulatedSeconds >= maxSeconds;
+    const scrollExceeded = settings.scrollLimitEnabled && rec.scrollCount >= maxScrolls;
+
+    if (timeExceeded || scrollExceeded) {
+      rec.status = 'blocked';
+      rec.blockedReason = timeExceeded ? 'time_limit' : 'scroll_limit';
+    } else {
+      // If previously subscribed (now expired) or limits were raised by admin, return to 'free'
+      rec.status = 'free';
+      rec.blockedReason = null;
+    }
+
+    rec.updatedAt = new Date().toISOString();
+    this.persist();
+
+    const remainingSeconds = settings.timeLimitEnabled
+      ? Math.max(0, maxSeconds - rec.accumulatedSeconds)
+      : Number.POSITIVE_INFINITY;
+    const remainingScrolls = settings.scrollLimitEnabled
+      ? Math.max(0, maxScrolls - rec.scrollCount)
+      : Number.POSITIVE_INFINITY;
+
+    return {
+      allowed: rec.status === 'free',
+      consumption: { ...rec },
+      settings: { ...settings },
+      activeSubscription: null,
+      plans: this.getPlans(false),
+      isAdmin: this.isAdminEmail(rec.email, rec.userId),
+      limits: {
+        maxSeconds,
+        remainingSeconds,
+        maxScrolls,
+        remainingScrolls,
+      },
+    };
+  }
+
+  public async getStatus(params: {
+    actorId: string;
+    actorType: 'user' | 'visitor';
+    userId?: string;
+    email?: string;
+    displayName?: string;
+  }): Promise<AccessStateResponse> {
+    return withActorLock(params.actorId, () => {
+      const rec = this.ensureConsumption(params.actorId, params.actorType, {
+        userId: params.userId,
+        email: params.email,
+        displayName: params.displayName,
+      });
+      return this.evaluateAndPersist(rec);
+    });
+  }
+
+  public async linkVisitorToUser(params: {
+    visitorId?: string;
+    userId: string;
+    email?: string;
+    displayName?: string;
+    firestoreRecord?: {
+      accumulatedSeconds?: number;
+      scrollCount?: number;
+      status?: string;
+      startedAt?: string;
+    };
+  }): Promise<AccessStateResponse> {
+    return withActorLock(params.userId, () => {
+      const userRec = this.ensureConsumption(params.userId, 'user', {
+        userId: params.userId,
+        email: params.email,
+        displayName: params.displayName,
+      });
+
+      if (params.visitorId && params.visitorId !== params.userId) {
+        const visitorRec = this.db.consumptions[params.visitorId];
+        if (visitorRec) {
+          userRec.accumulatedSeconds = Math.max(
+            userRec.accumulatedSeconds,
+            visitorRec.accumulatedSeconds
+          );
+          userRec.scrollCount = Math.max(userRec.scrollCount, visitorRec.scrollCount);
+          if (Date.parse(visitorRec.startedAt) < Date.parse(userRec.startedAt)) {
+            userRec.startedAt = visitorRec.startedAt;
+          }
+          // Transfer any active subscription from visitor to user if applicable
+          for (const sub of Object.values(this.db.subscriptions)) {
+            if (sub.actorId === params.visitorId && !sub.userId) {
+              sub.userId = params.userId;
+              sub.email = params.email ?? sub.email;
+              sub.displayName = params.displayName ?? sub.displayName;
+            }
+          }
+        }
+        this.db.visitorLinks[params.visitorId] = params.userId;
+      }
+
+      if (params.firestoreRecord) {
+        if (
+          typeof params.firestoreRecord.accumulatedSeconds === 'number' &&
+          Number.isFinite(params.firestoreRecord.accumulatedSeconds)
+        ) {
+          userRec.accumulatedSeconds = Math.max(
+            userRec.accumulatedSeconds,
+            Math.max(0, params.firestoreRecord.accumulatedSeconds)
+          );
+        }
+        if (
+          typeof params.firestoreRecord.scrollCount === 'number' &&
+          Number.isFinite(params.firestoreRecord.scrollCount)
+        ) {
+          userRec.scrollCount = Math.max(
+            userRec.scrollCount,
+            Math.max(0, Math.floor(params.firestoreRecord.scrollCount))
+          );
+        }
+        if (
+          params.firestoreRecord.startedAt &&
+          !Number.isNaN(Date.parse(params.firestoreRecord.startedAt)) &&
+          Date.parse(params.firestoreRecord.startedAt) < Date.parse(userRec.startedAt)
+        ) {
+          userRec.startedAt = params.firestoreRecord.startedAt;
+        }
+      }
+
+      return this.evaluateAndPersist(userRec);
+    });
+  }
+
+  public async recordPlaybackTick(params: {
+    actorId: string;
+    actorType: 'user' | 'visitor';
+    userId?: string;
+    email?: string;
+    displayName?: string;
+    deltaSeconds: number;
+  }): Promise<AccessStateResponse> {
+    return withActorLock(params.actorId, () => {
+      const rec = this.ensureConsumption(params.actorId, params.actorType, {
+        userId: params.userId,
+        email: params.email,
+        displayName: params.displayName,
+      });
+
+      const currentState = this.evaluateAndPersist(rec);
+      if (!currentState.allowed || currentState.consumption.status === 'subscribed') {
+        return currentState;
+      }
+
+      const nowMs = Date.now();
+      const prevMs = this.db.lastTickAtMs[params.actorId] ?? 0;
+      const elapsedWallSec = prevMs > 0 ? (nowMs - prevMs) / 1000 : params.deltaSeconds;
+
+      // Clamp incoming delta and prevent rapid burst spoofing
+      const clampedRequestDelta = Math.min(Math.max(params.deltaSeconds, 0), 5);
+      const allowedDelta =
+        prevMs > 0
+          ? Math.min(clampedRequestDelta, Math.max(0.5, elapsedWallSec + 1.0))
+          : clampedRequestDelta;
+
+      this.db.lastTickAtMs[params.actorId] = nowMs;
+
+      const maxSeconds = Math.max(1, Math.round(this.db.settings.timeLimitMinutes * 60));
+      const nextSeconds = Number((rec.accumulatedSeconds + allowedDelta).toFixed(2));
+      rec.accumulatedSeconds = this.db.settings.timeLimitEnabled
+        ? Math.min(maxSeconds, nextSeconds)
+        : nextSeconds;
+
+      return this.evaluateAndPersist(rec);
+    });
+  }
+
+  public async recordScrollAdvance(params: {
+    actorId: string;
+    actorType: 'user' | 'visitor';
+    userId?: string;
+    email?: string;
+    displayName?: string;
+    direction: 'next' | 'prev';
+    scrollId?: string;
+  }): Promise<AccessStateResponse> {
+    return withActorLock(params.actorId, () => {
+      const rec = this.ensureConsumption(params.actorId, params.actorType, {
+        userId: params.userId,
+        email: params.email,
+        displayName: params.displayName,
+      });
+
+      const currentState = this.evaluateAndPersist(rec);
+      if (!currentState.allowed || currentState.consumption.status === 'subscribed') {
+        return currentState;
+      }
+
+      // Returning to previous video NEVER decreases or increments scrollCount
+      if (params.direction !== 'next') {
+        return currentState;
+      }
+
+      if (params.scrollId) {
+        const seen = this.db.processedScrollIds[params.actorId] ?? [];
+        if (seen.includes(params.scrollId)) {
+          return currentState;
+        }
+        seen.push(params.scrollId);
+        if (seen.length > 50) {
+          seen.shift();
+        }
+        this.db.processedScrollIds[params.actorId] = seen;
+      }
+
+      const maxScrolls = Math.max(1, this.db.settings.scrollLimitCount);
+      rec.scrollCount = this.db.settings.scrollLimitEnabled
+        ? Math.min(maxScrolls, rec.scrollCount + 1)
+        : rec.scrollCount + 1;
+
+      return this.evaluateAndPersist(rec);
+    });
+  }
+
+  public async createCheckoutOrder(params: {
+    actorId: string;
+    actorType: 'user' | 'visitor';
+    userId?: string;
+    email?: string;
+    displayName?: string;
+    planId: string;
+  }): Promise<PendingOrder> {
+    const plan = this.db.plans.find((p) => p.planId === params.planId && p.active);
+    if (!plan) {
+      throw new Error('Plano selecionado não encontrado ou inativo.');
+    }
+
+    return withActorLock(params.actorId, () => {
+      this.ensureConsumption(params.actorId, params.actorType, {
+        userId: params.userId,
+        email: params.email,
+        displayName: params.displayName,
+      });
+
+      const now = new Date().toISOString();
+      const orderId = `ord_${crypto.randomBytes(10).toString('hex')}`;
+      const checkoutToken = crypto.randomBytes(16).toString('hex');
+
+      const order: PendingOrder = {
+        orderId,
+        checkoutToken,
+        actorId: params.actorId,
+        actorType: params.actorType,
+        userId: params.userId,
+        email: params.email,
+        displayName: params.displayName,
+        planId: plan.planId,
+        planName: plan.name,
+        amount: plan.price,
+        currency: plan.currency,
+        interval: plan.interval,
+        durationDays: plan.durationDays,
+        status: 'pending',
+        createdAt: now,
+        updatedAt: now,
+      };
+
+      this.db.orders[orderId] = order;
+      this.persist();
+      return { ...order };
+    });
+  }
+
+  public getPendingOrder(orderId: string): PendingOrder | null {
+    const order = this.db.orders[orderId];
+    return order ? { ...order } : null;
+  }
+
+  public async activateSubscriptionFromWebhook(params: {
+    orderId: string;
+    transactionId: string;
+    gateway: string;
+  }): Promise<SubscriptionRecord> {
+    const order = this.db.orders[params.orderId];
+    if (!order) {
+      throw new Error('Pedido não encontrado para confirmação de webhook.');
+    }
+
+    return withActorLock(order.actorId, () => {
+      const existingActive = Object.values(this.db.subscriptions).find(
+        (s) => s.externalReference === params.transactionId && s.status === 'active'
+      );
+      if (existingActive) {
+        return { ...existingActive };
+      }
+
+      const nowMs = Date.now();
+      const nowIso = new Date(nowMs).toISOString();
+      const expiresIso = new Date(nowMs + order.durationDays * 24 * 60 * 60 * 1000).toISOString();
+
+      // Expire any older active subscriptions for this actor cleanly
+      for (const sub of Object.values(this.db.subscriptions)) {
+        if (sub.actorId === order.actorId && sub.status === 'active') {
+          sub.status = 'canceled';
+          sub.updatedAt = nowIso;
+        }
+      }
+
+      order.status = 'paid';
+      order.updatedAt = nowIso;
+
+      const subscriptionId = `sub_${crypto.randomBytes(10).toString('hex')}`;
+      const subscription: SubscriptionRecord = {
+        subscriptionId,
+        actorId: order.actorId,
+        userId: order.userId,
+        email: order.email,
+        displayName: order.displayName,
+        planId: order.planId,
+        planName: order.planName,
+        amount: order.amount,
+        currency: order.currency,
+        interval: order.interval,
+        status: 'active',
+        paymentGateway: params.gateway,
+        externalReference: params.transactionId,
+        activatedAt: nowIso,
+        expiresAt: expiresIso,
+        updatedAt: nowIso,
+      };
+
+      this.db.subscriptions[subscriptionId] = subscription;
+
+      const rec = this.ensureConsumption(order.actorId, order.actorType, {
+        userId: order.userId,
+        email: order.email,
+        displayName: order.displayName,
+      });
+      rec.status = 'subscribed';
+      rec.blockedReason = null;
+      rec.updatedAt = nowIso;
+
+      this.persist();
+      return { ...subscription };
+    });
+  }
+
+  public async updateSettings(partial: Partial<PlatformSettings>): Promise<PlatformSettings> {
+    const next: PlatformSettings = {
+      timeLimitMinutes:
+        typeof partial.timeLimitMinutes === 'number' &&
+        Number.isFinite(partial.timeLimitMinutes) &&
+        partial.timeLimitMinutes >= 0.1 &&
+        partial.timeLimitMinutes <= 1440
+          ? Number(partial.timeLimitMinutes)
+          : this.db.settings.timeLimitMinutes,
+      scrollLimitCount:
+        typeof partial.scrollLimitCount === 'number' &&
+        Number.isInteger(partial.scrollLimitCount) &&
+        partial.scrollLimitCount >= 1 &&
+        partial.scrollLimitCount <= 1000
+          ? partial.scrollLimitCount
+          : this.db.settings.scrollLimitCount,
+      timeLimitEnabled:
+        typeof partial.timeLimitEnabled === 'boolean'
+          ? partial.timeLimitEnabled
+          : this.db.settings.timeLimitEnabled,
+      scrollLimitEnabled:
+        typeof partial.scrollLimitEnabled === 'boolean'
+          ? partial.scrollLimitEnabled
+          : this.db.settings.scrollLimitEnabled,
+      updatedAt: new Date().toISOString(),
+    };
+
+    this.db.settings = next;
+    // Re-evaluate non-subscribed actors against new settings
+    for (const rec of Object.values(this.db.consumptions)) {
+      this.evaluateAndPersist(rec);
+    }
+    this.persist();
+    return { ...this.db.settings };
+  }
+
+  public async upsertPlan(planInput: {
+    planId?: string;
+    name: string;
+    description: string;
+    price: number;
+    currency: string;
+    interval: SubscriptionInterval;
+    durationDays: number;
+    active: boolean;
+  }): Promise<PlanConfig[]> {
+    const now = new Date().toISOString();
+    const id =
+      planInput.planId && /^[a-zA-Z0-9_\-]+$/.test(planInput.planId)
+        ? planInput.planId
+        : `plan_${crypto.randomBytes(6).toString('hex')}`;
+
+    const idx = this.db.plans.findIndex((p) => p.planId === id);
+    const existingRetention = idx >= 0 ? this.db.plans[idx].isRetentionOffer : undefined;
+
+    const updatedPlan: PlanConfig = {
+      planId: id,
+      name: planInput.name.trim().slice(0, 80),
+      description: planInput.description.trim().slice(0, 240),
+      price: Number(Math.max(0.5, Math.min(100000, planInput.price)).toFixed(2)),
+      currency: planInput.currency.trim().slice(0, 8) || 'BRL',
+      interval: planInput.interval,
+      durationDays: Math.max(1, Math.min(3650, Math.floor(planInput.durationDays))),
+      active: Boolean(planInput.active),
+      ...(existingRetention ? { isRetentionOffer: true } : {}),
+      updatedAt: now,
+    };
+
+    if (idx >= 0) {
+      this.db.plans[idx] = updatedPlan;
+    } else {
+      this.db.plans.push(updatedPlan);
+    }
+    this.persist();
+    return this.getPlans(true);
+  }
+
+  public async expireSubscriptionNow(subscriptionId: string): Promise<SubscriptionRecord> {
+    const sub = this.db.subscriptions[subscriptionId];
+    if (!sub) {
+      throw new Error('Assinatura não encontrada.');
+    }
+
+    return withActorLock(sub.actorId, () => {
+      const nowIso = new Date().toISOString();
+      sub.status = 'expired';
+      sub.expiresAt = nowIso;
+      sub.updatedAt = nowIso;
+
+      const rec = this.db.consumptions[sub.actorId];
+      if (rec) {
+        this.evaluateAndPersist(rec);
+      } else {
+        this.persist();
+      }
+      return { ...sub };
+    });
+  }
+
+  public async resetActorConsumption(actorId: string): Promise<void> {
+    return withActorLock(actorId, () => {
+      const now = new Date().toISOString();
+      const rec = this.db.consumptions[actorId];
+      if (rec) {
+        rec.accumulatedSeconds = 0;
+        rec.scrollCount = 0;
+        rec.status = 'free';
+        rec.blockedReason = null;
+        rec.startedAt = now;
+        rec.updatedAt = now;
+        this.db.lastTickAtMs[actorId] = 0;
+        this.db.processedScrollIds[actorId] = [];
+        this.evaluateAndPersist(rec);
+      }
+    });
+  }
+
+  public getAdminOverview(): AdminOverviewResponse {
+    // Refresh expiration status before returning overview
+    for (const rec of Object.values(this.db.consumptions)) {
+      this.findActiveSubscription(rec.actorId, rec.userId);
+    }
+
+    const allActors = Object.values(this.db.consumptions).sort(
+      (a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt)
+    );
+    const blockedActors = allActors.filter((a) => a.status === 'blocked');
+
+    const allSubscriptions = Object.values(this.db.subscriptions).sort(
+      (a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt)
+    );
+    const activeSubscriptions = allSubscriptions.filter((s) => s.status === 'active');
+    const expiredCount = allSubscriptions.filter((s) => s.status === 'expired').length;
+
+    const monthlyRecurringValue = activeSubscriptions.reduce((sum, s) => sum + s.amount, 0);
+
+    return {
+      settings: this.getSettings(),
+      plans: this.getPlans(true),
+      blockedActors,
+      allActors,
+      activeSubscriptions,
+      allSubscriptions,
+      metrics: {
+        totalTrackedActors: allActors.length,
+        blockedCount: blockedActors.length,
+        activeSubscribersCount: activeSubscriptions.length,
+        expiredSubscribersCount: expiredCount,
+        monthlyRecurringValue: Number(monthlyRecurringValue.toFixed(2)),
+      },
+    };
+  }
+}
+
+export const store = new StoreManager();
