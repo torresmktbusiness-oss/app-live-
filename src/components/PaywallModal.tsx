@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import {
   Check,
   CreditCard,
+  ExternalLink,
   Lock,
   QrCode,
   ShieldCheck,
@@ -64,7 +65,9 @@ export const PaywallModal: React.FC<PaywallModalProps> = ({
 
   useEffect(() => {
     if (availablePlans.length > 0 && !availablePlans.some((p) => p.planId === selectedPlanId)) {
-      setSelectedPlanId(availablePlans[0].planId);
+      const preferred =
+        availablePlans.find((p) => p.interval === 'monthly') ?? availablePlans[0];
+      setSelectedPlanId(preferred.planId);
     }
   }, [availablePlans, selectedPlanId]);
 
@@ -94,7 +97,18 @@ export const PaywallModal: React.FC<PaywallModalProps> = ({
   const selectedPlan =
     availablePlans.find((p) => p.planId === selectedPlanId) ?? availablePlans[0] ?? plans[0] ?? null;
 
-  const displayPrice = selectedPlan?.price ?? 19.9;
+  const safeCheckoutUrl = (() => {
+    const raw = selectedPlan?.checkoutUrl;
+    if (!raw) return null;
+    try {
+      const parsed = new URL(raw);
+      return parsed.protocol === 'https:' ? parsed.toString() : null;
+    } catch {
+      return null;
+    }
+  })();
+
+  const displayPrice = selectedPlan?.price ?? 9.9;
   const formattedPrice = displayPrice.toFixed(2).replace('.', ',');
 
   const handleStartCheckout = async () => {
@@ -267,14 +281,26 @@ export const PaywallModal: React.FC<PaywallModalProps> = ({
 
               {/* Full-Width Red CTA Button */}
               <div className="space-y-3 pt-1">
-                <button
-                  type="button"
-                  disabled={isProcessing || !selectedPlan}
-                  onClick={handleStartCheckout}
-                  className="btn-neon-rose btn-neon-float w-full py-4 px-5 min-h-[52px] rounded-2xl disabled:opacity-50 text-white text-sm font-bold font-display tracking-wide uppercase cursor-pointer"
-                >
-                  {isProcessing ? 'PREPARANDO CHECKOUT...' : 'DESBLOQUEAR ACESSO COMPLETO'}
-                </button>
+                {safeCheckoutUrl ? (
+                  <a
+                    href={safeCheckoutUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="btn-neon-rose btn-neon-float w-full py-4 px-5 min-h-[52px] rounded-2xl text-white text-sm font-bold font-display tracking-wide uppercase flex items-center justify-center gap-2 cursor-pointer"
+                  >
+                    <span>DESBLOQUEAR ACESSO COMPLETO</span>
+                    <ExternalLink className="w-4 h-4 shrink-0" />
+                  </a>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={isProcessing || !selectedPlan}
+                    onClick={handleStartCheckout}
+                    className="btn-neon-rose btn-neon-float w-full py-4 px-5 min-h-[52px] rounded-2xl disabled:opacity-50 text-white text-sm font-bold font-display tracking-wide uppercase cursor-pointer"
+                  >
+                    {isProcessing ? 'PREPARANDO CHECKOUT...' : 'DESBLOQUEAR ACESSO COMPLETO'}
+                  </button>
+                )}
 
                 <div className="flex items-center justify-between gap-3 text-xs text-zinc-400 px-1">
                   <span className="inline-flex items-center gap-1.5">

@@ -1287,6 +1287,7 @@ async function startServer() {
         interval?: SubscriptionInterval;
         durationDays?: number;
         active?: boolean;
+        checkoutUrl?: string;
       };
 
       if (
@@ -1316,6 +1317,7 @@ async function startServer() {
         interval,
         durationDays: typeof body.durationDays === 'number' ? body.durationDays : 30,
         active: body.active !== false,
+        checkoutUrl: typeof body.checkoutUrl === 'string' ? body.checkoutUrl : undefined,
       });
 
       res.json({ plans, overview: store.getAdminOverview() });

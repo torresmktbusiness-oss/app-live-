@@ -50,6 +50,7 @@ export interface PlanConfig {
   durationDays: number;
   active: boolean;
   isRetentionOffer?: boolean;
+  checkoutUrl?: string;
   updatedAt: string;
 }
 

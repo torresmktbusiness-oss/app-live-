@@ -62,18 +62,47 @@ const DEFAULT_SETTINGS: PlatformSettings = {
 
 const DEFAULT_PLANS: PlanConfig[] = [
   {
-    planId: 'plan_unlock',
-    name: 'Liberação Acesso Completo',
-    description: 'Acesso imediato e ilimitado a todas as transmissões ao vivo sem interrupções.',
-    price: 19.9,
+    planId: 'plan_weekly_599',
+    name: 'Plano Semanal',
+    description: '7 dias de acesso completo e ilimitado a todas as transmissões ao vivo.',
+    price: 5.99,
+    currency: 'BRL',
+    interval: 'weekly',
+    durationDays: 7,
+    active: true,
+    isRetentionOffer: false,
+    checkoutUrl: 'https://pay.lowify.com.br/checkout?product_id=7cuvQw',
+    updatedAt: new Date().toISOString(),
+  },
+  {
+    planId: 'plan_monthly_990',
+    name: 'Plano Mensal',
+    description: '30 dias de acesso completo e ilimitado a todas as transmissões ao vivo.',
+    price: 9.9,
     currency: 'BRL',
     interval: 'monthly',
     durationDays: 30,
     active: true,
     isRetentionOffer: false,
+    checkoutUrl: 'https://pay.lowify.com.br/checkout?product_id=6dbhQ4',
     updatedAt: new Date().toISOString(),
   },
 ];
+
+function sanitizeCheckoutUrl(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const trimmed = value.trim();
+  if (!trimmed) return undefined;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === 'https:') {
+      return parsed.toString();
+    }
+  } catch {
+    return undefined;
+  }
+  return undefined;
+}
 
 // Per-actor mutex queue to guarantee strict atomicity on concurrent requests
 const actorLocks = new Map<string, Promise<unknown>>();
@@ -112,9 +141,6 @@ class StoreManager {
       if (sourceFile) {
         const raw = fs.readFileSync(sourceFile, 'utf-8');
         const parsed = JSON.parse(raw) as Partial<DatabaseSchema>;
-        const hasNewUnlockSchema =
-          Array.isArray(parsed.plans) &&
-          parsed.plans.some((p) => p.planId === 'plan_unlock');
         const settings: PlatformSettings = {
           ...DEFAULT_SETTINGS,
           ...(parsed.settings ?? {}),
@@ -122,6 +148,7 @@ class StoreManager {
         const prevVersion = parsed.schemaVersion ?? 1;
         const needsV3Upgrade = prevVersion < 3;
         const needsV4Upgrade = prevVersion < 4;
+        const needsV5Upgrade = prevVersion < 5;
 
         if (needsV3Upgrade) {
           settings.timeLimitMinutes = 1;
@@ -135,13 +162,17 @@ class StoreManager {
           settings.updatedAt = new Date().toISOString();
         }
 
-        const basePlans = hasNewUnlockSchema ? parsed.plans! : [...DEFAULT_PLANS];
+        const hasLowifyPlans =
+          Array.isArray(parsed.plans) &&
+          parsed.plans.some((p) => p.planId === 'plan_weekly_599' || p.planId === 'plan_monthly_990');
+        const basePlans =
+          !needsV5Upgrade && hasLowifyPlans ? parsed.plans! : [...DEFAULT_PLANS];
         const plans = needsV3Upgrade
           ? basePlans.filter((p) => p.planId !== 'plan_retention_10' && !p.isRetentionOffer)
           : basePlans;
 
         const loaded: DatabaseSchema = {
-          schemaVersion: 4,
+          schemaVersion: 5,
           settings,
           plans: plans.length > 0 ? plans : [...DEFAULT_PLANS],
           consumptions: parsed.consumptions ?? {},
@@ -173,13 +204,23 @@ class StoreManager {
             rec.catalogSelectCount = 0;
           }
         }
+        if (needsV5Upgrade) {
+          try {
+            if (!fs.existsSync(DATA_DIR)) {
+              fs.mkdirSync(DATA_DIR, { recursive: true });
+            }
+            fs.writeFileSync(DB_FILE, JSON.stringify(loaded, null, 2), 'utf-8');
+          } catch (persistErr) {
+            console.error('Failed to persist v5 plan migration:', persistErr);
+          }
+        }
         return loaded;
       }
     } catch (err) {
       console.error('Failed to read store file, initializing fresh store:', err);
     }
     return {
-      schemaVersion: 4,
+      schemaVersion: 5,
       settings: { ...DEFAULT_SETTINGS },
       plans: [...DEFAULT_PLANS],
       consumptions: {},
@@ -806,6 +847,7 @@ class StoreManager {
     interval: SubscriptionInterval;
     durationDays: number;
     active: boolean;
+    checkoutUrl?: string;
   }): Promise<PlanConfig[]> {
     const now = new Date().toISOString();
     const id =
@@ -815,6 +857,11 @@ class StoreManager {
 
     const idx = this.db.plans.findIndex((p) => p.planId === id);
     const existingRetention = idx >= 0 ? this.db.plans[idx].isRetentionOffer : undefined;
+    const existingCheckoutUrl = idx >= 0 ? this.db.plans[idx].checkoutUrl : undefined;
+    const nextCheckoutUrl =
+      planInput.checkoutUrl !== undefined
+        ? sanitizeCheckoutUrl(planInput.checkoutUrl)
+        : existingCheckoutUrl;
 
     const updatedPlan: PlanConfig = {
       planId: id,
@@ -826,6 +873,7 @@ class StoreManager {
       durationDays: Math.max(1, Math.min(3650, Math.floor(planInput.durationDays))),
       active: Boolean(planInput.active),
       ...(existingRetention ? { isRetentionOffer: true } : {}),
+      ...(nextCheckoutUrl ? { checkoutUrl: nextCheckoutUrl } : {}),
       updatedAt: now,
     };
 
