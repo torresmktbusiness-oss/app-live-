@@ -5,8 +5,8 @@ import {
   Lock,
   QrCode,
   ShieldCheck,
-  Sparkles,
   X,
+  Zap,
 } from 'lucide-react';
 import type { User } from 'firebase/auth';
 import {
@@ -95,6 +95,7 @@ export const PaywallModal: React.FC<PaywallModalProps> = ({
     availablePlans.find((p) => p.planId === selectedPlanId) ?? availablePlans[0] ?? plans[0] ?? null;
 
   const displayPrice = selectedPlan?.price ?? 19.9;
+  const formattedPrice = displayPrice.toFixed(2).replace('.', ',');
 
   const handleStartCheckout = async () => {
     if (!selectedPlan) {
@@ -141,18 +142,18 @@ export const PaywallModal: React.FC<PaywallModalProps> = ({
       role="dialog"
       aria-modal="true"
       aria-labelledby="paywall-title"
-      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/90 backdrop-blur-md overflow-y-auto"
+      className="animate-modal-backdrop fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/90 backdrop-blur-md overflow-y-auto"
     >
-      <div className="relative w-full max-w-md rounded-3xl bg-zinc-950 border border-zinc-800 shadow-2xl shadow-black/80 overflow-hidden my-auto">
-        <div className="pointer-events-none absolute -top-24 inset-x-10 h-40 bg-rose-600/15 blur-3xl rounded-full" />
+      <div className="animate-modal-enter relative w-full max-w-[420px] rounded-3xl bg-[#09090b] border border-rose-500/45 shadow-[0_0_60px_-12px_rgba(244,63,94,0.35)] overflow-hidden my-auto">
+        <div className="animate-stage-glow pointer-events-none absolute -top-24 inset-x-10 h-44 bg-rose-600/25 blur-3xl rounded-full" />
 
-        {/* Only show close button when user opened modal voluntarily BEFORE reaching the 1-minute limit */}
+        {/* Only show close button when opened voluntarily BEFORE reaching the free limit */}
         {!isHardLocked && onDismissOptional && (
           <button
             type="button"
             onClick={onDismissOptional}
             aria-label="Voltar às transmissões"
-            className="absolute top-4 right-4 z-10 w-10 h-10 min-w-[44px] min-h-[44px] rounded-full bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 flex items-center justify-center text-zinc-400 hover:text-white transition-colors cursor-pointer"
+            className="btn-neon-glass absolute top-4 right-4 z-10 w-10 h-10 min-w-[44px] min-h-[44px] rounded-full bg-zinc-900/90 hover:bg-zinc-800 flex items-center justify-center text-zinc-400 hover:text-white cursor-pointer"
           >
             <X className="w-4 h-4" />
           </button>
@@ -161,125 +162,135 @@ export const PaywallModal: React.FC<PaywallModalProps> = ({
         <div className="relative p-6 sm:p-7 space-y-5">
           {step === 'offer' ? (
             <>
-              {/* Clean Objective Header */}
-              <div className="space-y-2.5 text-center">
-                <div className="mx-auto w-11 h-11 rounded-2xl bg-rose-500/10 border border-rose-500/30 flex items-center justify-center text-rose-400">
-                  {isHardLocked ? <Lock className="w-5 h-5" /> : <Sparkles className="w-5 h-5" />}
+              {/* Centered Header Matching Reference Structure in DramasLive Red & Typography */}
+              <div className="space-y-3 text-center pt-1">
+                <div className="mx-auto w-12 h-12 rounded-2xl bg-rose-500/10 border border-rose-500/40 shadow-[0_0_24px_rgba(244,63,94,0.25)] flex items-center justify-center text-rose-500">
+                  <Lock className="w-5 h-5" />
                 </div>
 
                 <h2
                   id="paywall-title"
-                  className="text-xl sm:text-2xl font-bold font-display text-white tracking-tight text-balance"
+                  className="text-2xl sm:text-[26px] font-bold font-display text-white tracking-tight uppercase leading-tight text-balance"
                 >
-                  {isHardLocked ? 'SEU ACESSO GRATUITO TERMINOU!' : 'LIBERE O ACESSO COMPLETO'}
+                  SEU ACESSO GRATUITO TERMINOU!
                 </h2>
 
-                <p className="text-sm text-zinc-300 leading-relaxed">
+                <p className="text-sm text-zinc-400 leading-relaxed max-w-xs mx-auto">
                   Assine agora para continuar assistindo a todas as transmissões sem limites.
                 </p>
               </div>
 
-              {/* Clean Benefits List */}
-              <ul className="space-y-2 bg-zinc-900/60 border border-zinc-800/80 rounded-2xl p-4">
-                {BENEFITS.map((benefit) => (
-                  <li key={benefit} className="flex items-center gap-2.5 text-xs sm:text-sm text-zinc-200">
-                    <span className="w-4 h-4 rounded-full bg-emerald-500/15 border border-emerald-500/30 flex items-center justify-center shrink-0">
-                      <Check className="w-3 h-3 text-emerald-400" />
-                    </span>
-                    <span>{benefit}</span>
-                  </li>
-                ))}
-              </ul>
-
-              {/* Single Direct Price Card (or picker if multiple active plans configured) */}
+              {/* Centered Featured Red Price Box */}
               {availablePlans.length <= 1 ? (
-                <div className="p-4 rounded-2xl bg-zinc-900/80 border border-rose-500/40 flex items-center justify-between gap-4">
-                  <div className="min-w-0">
-                    <div className="text-sm font-semibold text-white">
-                      {selectedPlan?.name ?? 'Acesso Completo'}
-                    </div>
-                    <div className="text-xs text-zinc-400 mt-0.5">
-                      {selectedPlan?.durationDays ?? 30} dias sem interrupções
-                    </div>
+                <div className="rounded-2xl border border-rose-500/35 bg-zinc-900/50 px-5 py-5 text-center space-y-3">
+                  <div className="inline-flex items-center justify-center gap-1.5 text-xs font-bold font-display tracking-wider uppercase text-rose-400">
+                    <Zap className="w-3.5 h-3.5 fill-rose-400" />
+                    <span>{selectedPlan?.name ?? 'Liberação Acesso Completo'}</span>
                   </div>
-                  <div className="text-right shrink-0">
-                    <div className="text-2xl font-bold font-mono tabular-nums text-white">
-                      R$ {displayPrice.toFixed(2).replace('.', ',')}
-                    </div>
-                    <div className="text-[11px] text-zinc-400">
-                      {INTERVAL_LABELS[selectedPlan?.interval ?? 'monthly'] ?? 'por mês'}
-                    </div>
+
+                  <div className="flex items-baseline justify-center gap-1.5">
+                    <span className="text-base font-bold font-display text-rose-500">R$</span>
+                    <span className="text-5xl font-bold font-display tabular-nums tracking-tight text-rose-500 drop-shadow-[0_0_22px_rgba(244,63,94,0.45)]">
+                      {formattedPrice}
+                    </span>
+                  </div>
+
+                  <p className="text-xs font-medium text-zinc-400">
+                    {selectedPlan?.durationDays ?? 30} dias{' '}
+                    {INTERVAL_LABELS[selectedPlan?.interval ?? 'monthly'] ?? 'por mês'} · Sem interrupções
+                  </p>
+
+                  <div className="pt-2 border-t border-zinc-800/80">
+                    <ul className="space-y-1.5 text-left">
+                      {BENEFITS.map((benefit) => (
+                        <li key={benefit} className="flex items-center gap-2 text-xs text-zinc-300">
+                          <Check className="w-3.5 h-3.5 text-rose-400 shrink-0" />
+                          <span>{benefit}</span>
+                        </li>
+                      ))}
+                    </ul>
                   </div>
                 </div>
               ) : (
-                <div className="space-y-2">
-                  {availablePlans.map((plan) => {
-                    const selected = plan.planId === selectedPlan?.planId;
-                    return (
-                      <button
-                        key={plan.planId}
-                        type="button"
-                        onClick={() => setSelectedPlanId(plan.planId)}
-                        className={`w-full text-left p-3.5 rounded-2xl border transition-all cursor-pointer flex items-center justify-between gap-4 ${
-                          selected
-                            ? 'bg-rose-950/30 border-rose-500/70'
-                            : 'bg-zinc-900/60 border-zinc-800 hover:border-zinc-700'
-                        }`}
-                      >
-                        <div className="min-w-0">
-                          <div className="text-sm font-semibold text-white truncate">
-                            {plan.name}
+                <div className="space-y-3">
+                  <div className="space-y-2">
+                    {availablePlans.map((plan) => {
+                      const selected = plan.planId === selectedPlan?.planId;
+                      return (
+                        <button
+                          key={plan.planId}
+                          type="button"
+                          onClick={() => setSelectedPlanId(plan.planId)}
+                          className={`w-full text-left p-4 rounded-2xl border transition-all cursor-pointer flex items-center justify-between gap-4 ${
+                            selected
+                              ? 'bg-rose-950/30 border-rose-500/70'
+                              : 'bg-zinc-900/50 border-zinc-800 hover:border-zinc-700'
+                          }`}
+                        >
+                          <div className="min-w-0">
+                            <div className="text-sm font-semibold font-display text-white truncate">
+                              {plan.name}
+                            </div>
+                            <div className="text-xs text-zinc-400 truncate mt-0.5">
+                              {plan.durationDays} dias de acesso ilimitado
+                            </div>
                           </div>
-                          <div className="text-xs text-zinc-400 truncate mt-0.5">
-                            {plan.durationDays} dias de acesso ilimitado
+                          <div className="text-right shrink-0">
+                            <div className="text-xl font-bold font-display tabular-nums text-rose-400">
+                              R$ {plan.price.toFixed(2).replace('.', ',')}
+                            </div>
+                            <div className="text-[11px] text-zinc-400">
+                              {INTERVAL_LABELS[plan.interval] ?? plan.interval}
+                            </div>
                           </div>
-                        </div>
-                        <div className="text-right shrink-0">
-                          <div className="text-lg font-bold font-mono tabular-nums text-white">
-                            R$ {plan.price.toFixed(2).replace('.', ',')}
-                          </div>
-                          <div className="text-[11px] text-zinc-400">
-                            {INTERVAL_LABELS[plan.interval] ?? plan.interval}
-                          </div>
-                        </div>
-                      </button>
-                    );
-                  })}
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  <ul className="space-y-1.5 rounded-2xl border border-zinc-800/80 bg-zinc-900/40 p-3.5">
+                    {BENEFITS.map((benefit) => (
+                      <li key={benefit} className="flex items-center gap-2 text-xs text-zinc-300">
+                        <Check className="w-3.5 h-3.5 text-rose-400 shrink-0" />
+                        <span>{benefit}</span>
+                      </li>
+                    ))}
+                  </ul>
                 </div>
               )}
 
               {errorMsg && (
-                <div className="p-3 rounded-xl bg-rose-950/60 border border-rose-500/40 text-xs text-rose-200">
+                <div className="p-3 rounded-xl bg-rose-950/60 border border-rose-500/40 text-xs text-rose-200 text-center">
                   {errorMsg}
                 </div>
               )}
 
-              {/* Primary CTA */}
-              <div className="space-y-3">
+              {/* Full-Width Red CTA Button */}
+              <div className="space-y-3 pt-1">
                 <button
                   type="button"
                   disabled={isProcessing || !selectedPlan}
                   onClick={handleStartCheckout}
-                  className="w-full py-3.5 px-5 min-h-[48px] rounded-xl bg-rose-600 hover:bg-rose-500 disabled:opacity-50 text-white text-sm font-bold tracking-wide transition-colors shadow-lg shadow-rose-950/50 cursor-pointer"
+                  className="btn-neon-rose btn-neon-float w-full py-4 px-5 min-h-[52px] rounded-2xl disabled:opacity-50 text-white text-sm font-bold font-display tracking-wide uppercase cursor-pointer"
                 >
                   {isProcessing ? 'PREPARANDO CHECKOUT...' : 'DESBLOQUEAR ACESSO COMPLETO'}
                 </button>
 
-                <div className="flex items-center justify-between gap-3 text-xs text-zinc-400">
+                <div className="flex items-center justify-between gap-3 text-xs text-zinc-400 px-1">
                   <span className="inline-flex items-center gap-1.5">
-                    <ShieldCheck className="w-4 h-4 text-zinc-400" />
+                    <ShieldCheck className="w-3.5 h-3.5 text-rose-400" />
                     Liberação imediata
                   </span>
                   {!user ? (
                     <button
                       type="button"
                       onClick={() => void onSignInGoogle()}
-                      className="text-zinc-200 hover:text-white underline underline-offset-4 cursor-pointer"
+                      className="text-zinc-300 hover:text-white underline underline-offset-4 cursor-pointer"
                     >
                       Já assinei · Entrar
                     </button>
                   ) : (
-                    <span className="truncate max-w-[180px] text-zinc-300">
+                    <span className="truncate max-w-[180px] text-zinc-400">
                       {user.email}
                     </span>
                   )}
@@ -289,8 +300,8 @@ export const PaywallModal: React.FC<PaywallModalProps> = ({
           ) : (
             /* Step 2: Clean Payment Gateway & Webhook Confirmation */
             <div className="space-y-5">
-              <div className="space-y-1">
-                <p className="text-xs font-medium text-rose-400">
+              <div className="space-y-1 text-center">
+                <p className="text-xs font-semibold font-display uppercase tracking-wider text-rose-400">
                   Checkout seguro · Liberação imediata
                 </p>
                 <h3 className="text-xl font-bold font-display text-white">
@@ -299,7 +310,7 @@ export const PaywallModal: React.FC<PaywallModalProps> = ({
               </div>
 
               {checkoutSession && (
-                <div className="p-4 rounded-2xl bg-zinc-900 border border-zinc-800 space-y-2">
+                <div className="p-4 rounded-2xl bg-zinc-900/70 border border-rose-500/30 space-y-2">
                   <div className="flex items-center justify-between text-sm">
                     <span className="text-zinc-400">Plano</span>
                     <span className="font-semibold text-white">{checkoutSession.planName}</span>
@@ -313,7 +324,7 @@ export const PaywallModal: React.FC<PaywallModalProps> = ({
                   <div className="h-px bg-zinc-800 my-1" />
                   <div className="flex items-center justify-between">
                     <span className="text-sm text-zinc-300">Total a pagar</span>
-                    <span className="text-lg font-bold font-mono tabular-nums text-white">
+                    <span className="text-xl font-bold font-display tabular-nums text-rose-400">
                       R$ {checkoutSession.amount.toFixed(2).replace('.', ',')}
                     </span>
                   </div>
@@ -326,8 +337,8 @@ export const PaywallModal: React.FC<PaywallModalProps> = ({
                   onClick={() => setPaymentMethod('pix')}
                   className={`p-3 min-h-[48px] rounded-xl border text-left flex items-center gap-2.5 transition-colors cursor-pointer ${
                     paymentMethod === 'pix'
-                      ? 'bg-rose-950/30 border-rose-500/70 text-white'
-                      : 'bg-zinc-900 border-zinc-800 text-zinc-300 hover:border-zinc-700'
+                      ? 'bg-rose-950/35 border-rose-500/70 text-white'
+                      : 'bg-zinc-900/60 border-zinc-800 text-zinc-300 hover:border-zinc-700'
                   }`}
                 >
                   <QrCode className="w-4 h-4 text-rose-400 shrink-0" />
@@ -342,8 +353,8 @@ export const PaywallModal: React.FC<PaywallModalProps> = ({
                   onClick={() => setPaymentMethod('card')}
                   className={`p-3 min-h-[48px] rounded-xl border text-left flex items-center gap-2.5 transition-colors cursor-pointer ${
                     paymentMethod === 'card'
-                      ? 'bg-rose-950/30 border-rose-500/70 text-white'
-                      : 'bg-zinc-900 border-zinc-800 text-zinc-300 hover:border-zinc-700'
+                      ? 'bg-rose-950/35 border-rose-500/70 text-white'
+                      : 'bg-zinc-900/60 border-zinc-800 text-zinc-300 hover:border-zinc-700'
                   }`}
                 >
                   <CreditCard className="w-4 h-4 text-rose-400 shrink-0" />
@@ -355,7 +366,7 @@ export const PaywallModal: React.FC<PaywallModalProps> = ({
               </div>
 
               {errorMsg && (
-                <div className="p-3 rounded-xl bg-rose-950/60 border border-rose-500/40 text-xs text-rose-200">
+                <div className="p-3 rounded-xl bg-rose-950/60 border border-rose-500/40 text-xs text-rose-200 text-center">
                   {errorMsg}
                 </div>
               )}
@@ -365,7 +376,7 @@ export const PaywallModal: React.FC<PaywallModalProps> = ({
                   type="button"
                   disabled={isProcessing}
                   onClick={handleConfirmPayment}
-                  className="w-full py-3.5 px-5 min-h-[48px] rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-sm font-bold transition-colors cursor-pointer"
+                  className="btn-neon-rose btn-neon-float w-full py-3.5 px-5 min-h-[48px] rounded-2xl disabled:opacity-50 text-white text-sm font-bold font-display uppercase tracking-wide cursor-pointer"
                 >
                   {isProcessing ? 'Validando pagamento...' : 'Confirmar Pagamento'}
                 </button>
@@ -373,7 +384,7 @@ export const PaywallModal: React.FC<PaywallModalProps> = ({
                   type="button"
                   disabled={isProcessing}
                   onClick={() => setStep('offer')}
-                  className="w-full py-2.5 px-4 min-h-[44px] rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-zinc-300 text-xs font-medium transition-colors cursor-pointer"
+                  className="btn-neon-glass w-full py-2.5 px-4 min-h-[44px] rounded-xl bg-zinc-900 hover:bg-zinc-800 text-zinc-300 hover:text-white text-xs font-medium cursor-pointer"
                 >
                   Voltar
                 </button>

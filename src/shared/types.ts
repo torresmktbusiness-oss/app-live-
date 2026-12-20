@@ -1,6 +1,6 @@
 export type AccessStatus = 'free' | 'blocked' | 'subscribed';
 
-export type BlockedReason = 'time_limit' | 'scroll_limit' | null;
+export type BlockedReason = 'time_limit' | 'scroll_limit' | 'catalog_limit' | null;
 
 export type SubscriptionInterval = 'weekly' | 'monthly' | 'quarterly' | 'annual';
 
@@ -14,6 +14,7 @@ export interface ConsumptionRecord {
   displayName?: string;
   accumulatedSeconds: number;
   scrollCount: number;
+  catalogSelectCount?: number;
   status: AccessStatus;
   blockedReason: BlockedReason;
   startedAt: string;
@@ -55,8 +56,10 @@ export interface PlanConfig {
 export interface PlatformSettings {
   timeLimitMinutes: number;
   scrollLimitCount: number;
+  catalogLimitCount: number;
   timeLimitEnabled: boolean;
   scrollLimitEnabled: boolean;
+  catalogLimitEnabled: boolean;
   updatedAt: string;
 }
 
@@ -73,6 +76,8 @@ export interface AccessStateResponse {
     remainingSeconds: number;
     maxScrolls: number;
     remainingScrolls: number;
+    maxCatalogSelections: number;
+    remainingCatalogSelections: number;
   };
 }
 
@@ -93,6 +98,10 @@ export interface StreamItem {
   hlsPlaylist?: string;
   hlsFallbackPlaylist?: string;
   tags: string[];
+  isHd?: boolean;
+  isMobile?: boolean;
+  isNew?: boolean;
+  isLovense?: boolean;
 }
 
 export interface LiveComment {

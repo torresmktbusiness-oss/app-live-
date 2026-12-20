@@ -1,9 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { onAuthStateChanged, type User } from 'firebase/auth';
-import { Crown, LogIn, LogOut, Settings, ShieldCheck } from 'lucide-react';
+import { Crown, LayoutGrid, LogIn, LogOut, Settings, ShieldCheck } from 'lucide-react';
 import { AdminPanel } from './components/AdminPanel';
+import { AgeConsentModal } from './components/AgeConsentModal';
+import { BrandLogo } from './components/BrandLogo';
+import { CatalogView } from './components/CatalogView';
 import { PaywallModal } from './components/PaywallModal';
 import { StreamPlayer, type PlayerPlaybackState } from './components/StreamPlayer';
+import { WelcomeModal } from './components/WelcomeModal';
 import {
   auth,
   readUserConsumptionFromFirestore,
@@ -16,6 +20,7 @@ import {
   fetchAccessStatus,
   fetchStreams,
   linkAccountConsumption,
+  sendCatalogSelection,
   sendPlaybackTick,
   sendScrollAdvance,
 } from './services/accessApi';
@@ -31,18 +36,25 @@ export default function App() {
   const [isTabVisible, setIsTabVisible] = useState(() =>
     typeof document !== 'undefined' ? !document.hidden : true
   );
-  const [viewMode, setViewMode] = useState<'feed' | 'admin'>('feed');
+  const [viewMode, setViewMode] = useState<'feed' | 'catalog' | 'admin'>('feed');
   const [optionalCheckoutOpen, setOptionalCheckoutOpen] = useState(false);
   const [dragOffsetY, setDragOffsetY] = useState(0);
   const [isLoadingInitial, setIsLoadingInitial] = useState(true);
   const [activeStreamReady, setActiveStreamReady] = useState(false);
+  const [ageVerified, setAgeVerified] = useState(false);
+  const [welcomeAccepted, setWelcomeAccepted] = useState(false);
+  const [catalogClosing, setCatalogClosing] = useState(false);
+  const [isCleanFullscreen, setIsCleanFullscreen] = useState(false);
+  const gatesCleared = ageVerified && welcomeAccepted;
 
+  const catalogCloseTimerRef = useRef<number | null>(null);
   const touchStartYRef = useRef<number | null>(null);
   const wheelAccumRef = useRef(0);
   const wheelGestureLockedRef = useRef(false);
   const wheelIdleTimerRef = useRef<number | null>(null);
   const lastWheelNavRef = useRef(0);
   const isNavigatingRef = useRef(false);
+  const isSelectingCatalogRef = useRef(false);
   const lastTickTimestampRef = useRef<number>(Date.now());
   const firestoreSyncCounterRef = useRef(0);
 
@@ -87,25 +99,36 @@ export default function App() {
     };
   }, []);
 
+  const didInitialPreviewResetRef = useRef(false);
+  const isDevPreviewEnv =
+    typeof window !== 'undefined' &&
+    (window.location.hostname.startsWith('ais-dev-') ||
+      window.location.hostname === 'localhost' ||
+      window.location.hostname === '127.0.0.1');
+
   // Listen to Firebase Authentication state & synchronize Firestore consumption
   useEffect(() => {
     const unsubscribe = onAuthStateChanged(auth, async (fbUser) => {
       setUser(fbUser);
       setAuthReady(true);
+      const shouldPreviewReset = isDevPreviewEnv && !didInitialPreviewResetRef.current;
+      didInitialPreviewResetRef.current = true;
       try {
         if (fbUser) {
           await syncUserPrivateProfile(fbUser);
           let fsSnapshot = null;
-          try {
-            fsSnapshot = await readUserConsumptionFromFirestore(fbUser);
-          } catch (err) {
-            console.warn('Leitura inicial do Firestore ignorada:', err);
+          if (!shouldPreviewReset) {
+            try {
+              fsSnapshot = await readUserConsumptionFromFirestore(fbUser);
+            } catch (err) {
+              console.warn('Leitura inicial do Firestore ignorada:', err);
+            }
           }
-          const linkedState = await linkAccountConsumption(fsSnapshot);
+          const linkedState = await linkAccountConsumption(fsSnapshot, shouldPreviewReset);
           setAccessState(linkedState);
           await syncUserConsumptionToFirestore(fbUser, linkedState.consumption);
         } else {
-          const guestState = await fetchAccessStatus();
+          const guestState = await fetchAccessStatus(shouldPreviewReset);
           setAccessState(guestState);
           setViewMode('feed');
         }
@@ -117,7 +140,7 @@ export default function App() {
       }
     });
     return () => unsubscribe();
-  }, [refreshStatus]);
+  }, [refreshStatus, isDevPreviewEnv]);
 
   // Track tab visibility (pause time counter when tab goes to background)
   useEffect(() => {
@@ -143,8 +166,9 @@ export default function App() {
     return () => window.clearInterval(timer);
   }, [refreshStatus]);
 
-  // Effective playback time counter: ONLY runs while playing, visible, unlocked, and in feed
+  // Effective playback time counter: ONLY runs after 18+ consent & welcome while playing, visible, unlocked, and in feed
   const shouldTickTime =
+    gatesCleared &&
     authReady &&
     !isLoadingInitial &&
     viewMode === 'feed' &&
@@ -192,7 +216,7 @@ export default function App() {
   // Confirmed vertical navigation handler
   const handleNavigate = useCallback(
     async (direction: 'next' | 'prev') => {
-      if (isHardLocked || showPaywallModal || viewMode !== 'feed') return;
+      if (!gatesCleared || isHardLocked || showPaywallModal || viewMode !== 'feed') return;
       if (isNavigatingRef.current || streams.length === 0) return;
 
       const targetIndex =
@@ -225,12 +249,12 @@ export default function App() {
         isNavigatingRef.current = false;
       }
     },
-    [currentIndex, isHardLocked, showPaywallModal, streams.length, viewMode]
+    [gatesCleared, currentIndex, isHardLocked, showPaywallModal, streams.length, viewMode]
   );
 
   // Keyboard navigation (ArrowUp / ArrowDown)
   useEffect(() => {
-    if (viewMode !== 'feed' || isHardLocked || showPaywallModal) return;
+    if (!gatesCleared || viewMode !== 'feed' || isHardLocked || showPaywallModal) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'ArrowDown') {
         e.preventDefault();
@@ -242,20 +266,71 @@ export default function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [handleNavigate, isHardLocked, showPaywallModal, viewMode]);
+  }, [gatesCleared, handleNavigate, isHardLocked, showPaywallModal, viewMode]);
 
-  // Clean up pending wheel idle timer on unmount
+  // Clean up pending wheel & catalog timers on unmount
   useEffect(() => {
     return () => {
       if (wheelIdleTimerRef.current !== null) {
         window.clearTimeout(wheelIdleTimerRef.current);
       }
+      if (catalogCloseTimerRef.current !== null) {
+        window.clearTimeout(catalogCloseTimerRef.current);
+      }
     };
   }, []);
 
+  const openCatalog = useCallback(() => {
+    if (isHardLocked || !gatesCleared) return;
+    if (catalogCloseTimerRef.current !== null) {
+      window.clearTimeout(catalogCloseTimerRef.current);
+      catalogCloseTimerRef.current = null;
+    }
+    setCatalogClosing(false);
+    setViewMode('catalog');
+  }, [gatesCleared, isHardLocked]);
+
+  const closeCatalog = useCallback(() => {
+    if (viewMode !== 'catalog' || catalogClosing) return;
+    setCatalogClosing(true);
+    if (catalogCloseTimerRef.current !== null) {
+      window.clearTimeout(catalogCloseTimerRef.current);
+    }
+    catalogCloseTimerRef.current = window.setTimeout(() => {
+      catalogCloseTimerRef.current = null;
+      setCatalogClosing(false);
+      setViewMode('feed');
+    }, 340);
+  }, [catalogClosing, viewMode]);
+
+  const toggleCleanFullscreen = useCallback(() => {
+    setIsCleanFullscreen((prev) => !prev);
+  }, []);
+
+  // Exit clean fullscreen when user presses Escape
+  useEffect(() => {
+    if (!isCleanFullscreen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setIsCleanFullscreen(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [isCleanFullscreen]);
+
+  // Automatically exit clean fullscreen when paywall locks or user leaves feed
+  useEffect(() => {
+    if ((isHardLocked || showPaywallModal || viewMode !== 'feed') && isCleanFullscreen) {
+      setIsCleanFullscreen(false);
+    }
+  }, [isCleanFullscreen, isHardLocked, showPaywallModal, viewMode]);
+
   // Wheel navigation with gesture-consumption lock so 1 physical scroll never fires twice
   const handleWheel = (e: React.WheelEvent<HTMLDivElement>) => {
-    if (isHardLocked || showPaywallModal || viewMode !== 'feed') return;
+    if (!gatesCleared || isHardLocked || showPaywallModal || viewMode !== 'feed') return;
     if (touchStartYRef.current !== null) return;
 
     // Keep extending the gesture silence window while trackpad/mouse inertia events arrive
@@ -290,13 +365,13 @@ export default function App() {
 
   // Touch swipe navigation (ignores incomplete gestures < 70px)
   const handleTouchStart = (e: React.TouchEvent<HTMLDivElement>) => {
-    if (isHardLocked || showPaywallModal || viewMode !== 'feed') return;
+    if (!gatesCleared || isHardLocked || showPaywallModal || viewMode !== 'feed') return;
     touchStartYRef.current = e.touches[0].clientY;
     setDragOffsetY(0);
   };
 
   const handleTouchMove = (e: React.TouchEvent<HTMLDivElement>) => {
-    if (touchStartYRef.current === null || isHardLocked || showPaywallModal) return;
+    if (!gatesCleared || touchStartYRef.current === null || isHardLocked || showPaywallModal) return;
     const delta = e.touches[0].clientY - touchStartYRef.current;
     // Clamp rubber-band drag preview
     setDragOffsetY(Math.max(-140, Math.min(140, delta)));
@@ -308,7 +383,7 @@ export default function App() {
     touchStartYRef.current = null;
     setDragOffsetY(0);
 
-    if (isHardLocked || showPaywallModal || viewMode !== 'feed') return;
+    if (!gatesCleared || isHardLocked || showPaywallModal || viewMode !== 'feed') return;
 
     // Require >= 70px swipe to confirm stream change; incomplete gestures snap back without counting
     if (delta <= -70) {
@@ -334,6 +409,47 @@ export default function App() {
     }
   };
 
+  const handleSelectCatalogStream = useCallback(
+    async (selected: StreamItem) => {
+      if (isHardLocked) {
+        setViewMode('feed');
+        return;
+      }
+      if (isSelectingCatalogRef.current) return;
+      isSelectingCatalogRef.current = true;
+      try {
+        const nextState = await sendCatalogSelection(selected.id);
+        setAccessState(nextState);
+
+        if (auth.currentUser) {
+          void syncUserConsumptionToFirestore(auth.currentUser, nextState.consumption);
+        }
+
+        // Immediately lock & show paywall when attempting to access beyond 2 catalog streams
+        if (!nextState.allowed) {
+          setPlaybackState('paused');
+          setViewMode('feed');
+          return;
+        }
+
+        const existingIdx = streams.findIndex((s) => s.id === selected.id);
+        if (existingIdx >= 0) {
+          setCurrentIndex(existingIdx);
+        } else {
+          setStreams((prev) => [selected, ...prev.filter((s) => s.id !== selected.id)]);
+          setCurrentIndex(0);
+        }
+        setPlaybackState('loading');
+        closeCatalog();
+      } catch (err) {
+        console.error('Erro ao validar seleção do catálogo:', err);
+      } finally {
+        isSelectingCatalogRef.current = false;
+      }
+    },
+    [closeCatalog, isHardLocked, streams]
+  );
+
   if (viewMode === 'admin' && accessState?.isAdmin) {
     return (
       <AdminPanel
@@ -345,34 +461,47 @@ export default function App() {
     );
   }
 
+  const showCatalogOverlay = (viewMode === 'catalog' || catalogClosing) && gatesCleared && !isHardLocked;
+
   return (
     <div className="relative h-dvh w-full bg-zinc-950 text-zinc-100 overflow-hidden flex flex-col">
-      {/* Compact Single-Row Top Bar (<= 15% mobile height) */}
-      <header className="fixed top-0 inset-x-0 z-40 h-14 px-3 sm:px-6 flex items-center justify-between gap-4 bg-gradient-to-b from-black/85 via-black/50 to-transparent pointer-events-none">
-        <div className="pointer-events-auto flex items-center gap-3 shrink-0">
-          <span className="text-lg font-bold font-display tracking-tight text-white whitespace-nowrap">
-            DramasLive
-          </span>
+      {/* Compact Single-Row Top Bar (<= 15% mobile height; unmounted in clean fullscreen) */}
+      {!isCleanFullscreen && (
+        <header className="animate-header-enter fixed top-0 inset-x-0 z-40 h-12 px-2.5 sm:px-5 flex items-center justify-between gap-2 bg-gradient-to-b from-black/80 via-black/40 to-transparent pointer-events-none">
+        <div className="pointer-events-auto flex items-center shrink-0">
+          <BrandLogo className="h-[22px] sm:h-[26px]" />
         </div>
 
         {/* Subscription Badge (only shown to active subscribers) */}
         {isSubscribed && (
-          <div className="pointer-events-auto hidden sm:flex items-center gap-1.5 text-xs text-emerald-400 font-medium bg-black/50 backdrop-blur-md px-3.5 py-1.5 rounded-full border border-emerald-500/20">
-            <ShieldCheck className="w-3.5 h-3.5" />
-            <span className="whitespace-nowrap">Assinatura Ativa · Acesso Ilimitado</span>
+          <div className="pointer-events-auto hidden sm:flex items-center gap-1 text-[11px] text-emerald-400 font-medium bg-black/45 backdrop-blur-md px-2.5 py-1 rounded-full border border-emerald-500/20">
+            <ShieldCheck className="w-3 h-3" />
+            <span className="whitespace-nowrap">Assinatura Ativa</span>
           </div>
         )}
 
         {/* Right Actions */}
         <div className="pointer-events-auto flex items-center gap-2 shrink-0">
+          {!isHardLocked && (
+            <button
+              type="button"
+              onClick={openCatalog}
+              className="btn-neon-white inline-flex items-center gap-1 h-7 px-2.5 rounded-md bg-white text-zinc-950 text-[11px] font-semibold whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <LayoutGrid className="w-3 h-3" />
+              Catálogo
+            </button>
+          )}
+
           {!isSubscribed && !isHardLocked && (
             <button
               type="button"
               onClick={() => setOptionalCheckoutOpen(true)}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[38px] rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              aria-label="Assinar"
+              title="Assinar"
+              className="btn-neon-rose inline-flex items-center justify-center w-7 h-7 rounded-md text-white shrink-0 cursor-pointer"
             >
               <Crown className="w-3.5 h-3.5" />
-              Assinar
             </button>
           )}
 
@@ -380,10 +509,11 @@ export default function App() {
             <button
               type="button"
               onClick={() => setViewMode('admin')}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[38px] rounded-lg bg-zinc-900/90 hover:bg-zinc-800 border border-white/15 text-zinc-100 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              title="Admin"
+              className="btn-neon-glass inline-flex items-center gap-1 h-7 px-2 rounded-md bg-black/50 hover:bg-black/75 backdrop-blur-sm text-zinc-200 hover:text-white text-[11px] font-medium whitespace-nowrap shrink-0 cursor-pointer"
             >
-              <Settings className="w-3.5 h-3.5" />
-              Admin
+              <Settings className="w-3 h-3" />
+              <span className="hidden sm:inline">Admin</span>
             </button>
           )}
 
@@ -392,10 +522,10 @@ export default function App() {
               type="button"
               onClick={() => void handleSignOut()}
               title={`Conectado como ${user.email}`}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[38px] rounded-lg bg-zinc-900/80 hover:bg-zinc-800 border border-white/15 text-zinc-200 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              className="btn-neon-glass inline-flex items-center gap-1 h-7 px-2 rounded-md bg-black/50 hover:bg-black/75 backdrop-blur-sm text-zinc-200 hover:text-white text-[11px] font-medium whitespace-nowrap shrink-0 cursor-pointer"
             >
-              <LogOut className="w-3.5 h-3.5" />
-              <span className="hidden md:inline max-w-[110px] truncate">
+              <LogOut className="w-3 h-3" />
+              <span className="hidden md:inline max-w-[90px] truncate">
                 {user.displayName?.split(' ')[0] || 'Sair'}
               </span>
             </button>
@@ -403,14 +533,16 @@ export default function App() {
             <button
               type="button"
               onClick={() => void handleGoogleSignIn()}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[38px] rounded-lg bg-zinc-900/80 hover:bg-zinc-800 border border-white/15 text-zinc-200 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              aria-label="Entrar"
+              title="Entrar"
+              className="btn-neon-glass inline-flex items-center justify-center w-7 h-7 rounded-md bg-black/50 hover:bg-black/75 backdrop-blur-sm text-zinc-200 hover:text-white shrink-0 cursor-pointer"
             >
               <LogIn className="w-3.5 h-3.5" />
-              Entrar
             </button>
           )}
         </div>
-      </header>
+        </header>
+      )}
 
       {/* Vertical Feed Viewport */}
       <main
@@ -418,8 +550,10 @@ export default function App() {
         onTouchStart={handleTouchStart}
         onTouchMove={handleTouchMove}
         onTouchEnd={handleTouchEnd}
-        className={`relative flex-1 w-full overflow-hidden ${
+        className={`animate-section-enter relative flex-1 w-full overflow-hidden transition-transform duration-500 ease-[cubic-bezier(0.22,1,0.36,1)] ${
           isHardLocked ? 'touch-none pointer-events-none' : 'touch-pan-y'
+        } ${isCleanFullscreen ? 'z-40' : ''} ${
+          showCatalogOverlay && !catalogClosing ? 'scale-[0.96] brightness-75 rounded-2xl' : 'scale-100 brightness-100'
         }`}
       >
         {streams.length === 0 ? (
@@ -443,16 +577,19 @@ export default function App() {
                       isActive={index === currentIndex}
                       isPreloading={
                         index === currentIndex + 1 &&
+                        gatesCleared &&
                         !isHardLocked &&
                         !showPaywallModal &&
                         activeStreamReady
                       }
-                      isLocked={isHardLocked || showPaywallModal}
-                      canGoPrev={currentIndex > 0 && !isHardLocked}
-                      canGoNext={currentIndex < streams.length - 1 && !isHardLocked}
+                      isLocked={!gatesCleared || isHardLocked || showPaywallModal || (viewMode === 'catalog' && !catalogClosing)}
+                      isCleanFullscreen={isCleanFullscreen}
+                      canGoPrev={currentIndex > 0 && gatesCleared && !isHardLocked}
+                      canGoNext={currentIndex < streams.length - 1 && gatesCleared && !isHardLocked}
                       onNavigate={(dir) => void handleNavigate(dir)}
                       onPlaybackStateChange={setPlaybackState}
                       onOpenSubscribe={() => setOptionalCheckoutOpen(true)}
+                      onToggleFullscreen={toggleCleanFullscreen}
                     />
                   ) : (
                     <div className="w-full h-full bg-zinc-950" />
@@ -464,9 +601,38 @@ export default function App() {
         )}
       </main>
 
+      {/* Catalog Full-Screen Slide-Up Drawer */}
+      {showCatalogOverlay && (
+        <div
+          className={`fixed inset-0 z-[45] overflow-y-auto overscroll-contain bg-zinc-950 shadow-[0_-24px_60px_rgba(0,0,0,0.85)] border-t border-rose-500/25 ${
+            catalogClosing ? 'animate-catalog-slide-down' : 'animate-catalog-slide-up'
+          }`}
+        >
+          <CatalogView
+            currentStreamId={streams[currentIndex]?.id}
+            isSubscribed={isSubscribed}
+            onBackToFeed={closeCatalog}
+            onSelectStream={handleSelectCatalogStream}
+            onOpenSubscribe={() => setOptionalCheckoutOpen(true)}
+          />
+        </div>
+      )}
+
+      {/* 18+ Age Consent Gate (shown on opening the app; nothing saved) */}
+      <AgeConsentModal
+        isOpen={!ageVerified}
+        onConfirm={() => setAgeVerified(true)}
+      />
+
+      {/* Welcome Pop-up (shown immediately after 18+ consent) */}
+      <WelcomeModal
+        isOpen={ageVerified && !welcomeAccepted}
+        onContinue={() => setWelcomeAccepted(true)}
+      />
+
       {/* Paywall & Subscription Modal */}
       <PaywallModal
-        isOpen={showPaywallModal}
+        isOpen={gatesCleared && showPaywallModal}
         isHardLocked={isHardLocked}
         blockedReason={accessState?.consumption.blockedReason ?? null}
         plans={accessState?.plans ?? []}

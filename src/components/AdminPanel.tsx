@@ -54,8 +54,10 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   // Editable settings form
   const [timeLimitMinutes, setTimeLimitMinutes] = useState('1');
   const [scrollLimitCount, setScrollLimitCount] = useState('20');
+  const [catalogLimitCount, setCatalogLimitCount] = useState('2');
   const [timeLimitEnabled, setTimeLimitEnabled] = useState(true);
   const [scrollLimitEnabled, setScrollLimitEnabled] = useState(false);
+  const [catalogLimitEnabled, setCatalogLimitEnabled] = useState(true);
 
   // Plan editor state
   const [editingPlanId, setEditingPlanId] = useState<string | undefined>(undefined);
@@ -69,8 +71,10 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const hydrateForms = useCallback((data: AdminOverviewResponse) => {
     setTimeLimitMinutes(String(data.settings.timeLimitMinutes));
     setScrollLimitCount(String(data.settings.scrollLimitCount));
+    setCatalogLimitCount(String(data.settings.catalogLimitCount ?? 2));
     setTimeLimitEnabled(data.settings.timeLimitEnabled);
     setScrollLimitEnabled(data.settings.scrollLimitEnabled);
+    setCatalogLimitEnabled(data.settings.catalogLimitEnabled ?? true);
   }, []);
 
   const loadOverview = useCallback(async () => {
@@ -99,6 +103,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
     const parsedMinutes = Number(timeLimitMinutes);
     const parsedScrolls = Number.parseInt(scrollLimitCount, 10);
+    const parsedCatalog = Number.parseInt(catalogLimitCount, 10);
 
     if (!Number.isFinite(parsedMinutes) || parsedMinutes < 0.1 || parsedMinutes > 1440) {
       setErrorMsg('Tempo gratuito deve estar entre 0.1 e 1440 minutos.');
@@ -110,13 +115,20 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       setSavingSettings(false);
       return;
     }
+    if (!Number.isInteger(parsedCatalog) || parsedCatalog < 1 || parsedCatalog > 1000) {
+      setErrorMsg('Quantidade de seleções no catálogo deve ser um inteiro entre 1 e 1000.');
+      setSavingSettings(false);
+      return;
+    }
 
     try {
       const res = await updateAdminSettings({
         timeLimitMinutes: parsedMinutes,
         scrollLimitCount: parsedScrolls,
+        catalogLimitCount: parsedCatalog,
         timeLimitEnabled,
         scrollLimitEnabled,
+        catalogLimitEnabled,
       });
       setOverview(res.overview);
       hydrateForms(res.overview);
@@ -266,14 +278,14 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   };
 
   return (
-    <div className="min-h-screen bg-zinc-950 text-zinc-100">
+    <div className="animate-section-enter min-h-screen bg-zinc-950 text-zinc-100">
       {/* Top Bar */}
-      <header className="sticky top-0 z-30 bg-zinc-950/90 backdrop-blur-md border-b border-zinc-800 px-4 sm:px-8 h-16 flex items-center justify-between gap-4">
+      <header className="animate-header-enter sticky top-0 z-30 bg-zinc-950/90 backdrop-blur-md border-b border-zinc-800 px-4 sm:px-8 h-16 flex items-center justify-between gap-4">
         <div className="flex items-center gap-4 min-w-0">
           <button
             type="button"
             onClick={onBackToFeed}
-            className="inline-flex items-center gap-2 px-3 py-2 min-h-[40px] rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-xs font-medium text-zinc-200 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            className="btn-neon-glass inline-flex items-center gap-2 px-3 py-2 min-h-[40px] rounded-lg bg-zinc-900 hover:bg-zinc-800 text-xs font-medium text-zinc-200 hover:text-white whitespace-nowrap shrink-0 cursor-pointer"
           >
             <ArrowLeft className="w-4 h-4" />
             Voltar ao Feed
@@ -289,36 +301,36 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
           type="button"
           onClick={() => void loadOverview()}
           disabled={loading}
-          className="inline-flex items-center gap-2 px-3.5 py-2 min-h-[40px] rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-xs font-medium text-zinc-200 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          className="btn-neon-glass inline-flex items-center gap-2 px-3.5 py-2 min-h-[40px] rounded-lg bg-zinc-900 hover:bg-zinc-800 text-xs font-medium text-zinc-200 hover:text-white whitespace-nowrap shrink-0 cursor-pointer"
         >
           <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
           Atualizar
         </button>
       </header>
 
-      <main className="max-w-6xl mx-auto p-4 sm:p-8 space-y-6">
+      <main className="animate-section-enter max-w-6xl mx-auto p-4 sm:p-8 space-y-6">
         {/* Metrics Strip */}
         {overview && (
-          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
-            <div className="p-4 rounded-xl bg-zinc-900/70 border border-zinc-800 space-y-1">
+          <div className="catalog-stagger grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
+            <div className="animate-card-enter p-4 rounded-xl bg-zinc-900/70 border border-zinc-800 space-y-1">
               <div className="text-xs text-zinc-400">Usuários Rastreados</div>
               <div className="text-2xl font-bold font-mono tabular-nums text-white">
                 {overview.metrics.totalTrackedActors}
               </div>
             </div>
-            <div className="p-4 rounded-xl bg-zinc-900/70 border border-zinc-800 space-y-1">
+            <div className="animate-card-enter p-4 rounded-xl bg-zinc-900/70 border border-zinc-800 space-y-1">
               <div className="text-xs text-zinc-400">Usuários Bloqueados</div>
               <div className="text-2xl font-bold font-mono tabular-nums text-rose-400">
                 {overview.metrics.blockedCount}
               </div>
             </div>
-            <div className="p-4 rounded-xl bg-zinc-900/70 border border-zinc-800 space-y-1">
+            <div className="animate-card-enter p-4 rounded-xl bg-zinc-900/70 border border-zinc-800 space-y-1">
               <div className="text-xs text-zinc-400">Assinantes Ativos</div>
               <div className="text-2xl font-bold font-mono tabular-nums text-emerald-400">
                 {overview.metrics.activeSubscribersCount}
               </div>
             </div>
-            <div className="p-4 rounded-xl bg-zinc-900/70 border border-zinc-800 space-y-1">
+            <div className="animate-card-enter p-4 rounded-xl bg-zinc-900/70 border border-zinc-800 space-y-1">
               <div className="text-xs text-zinc-400">Receita Ativa</div>
               <div className="text-2xl font-bold font-mono tabular-nums text-white">
                 R$ {overview.metrics.monthlyRecurringValue.toFixed(2).replace('.', ',')}
@@ -448,6 +460,27 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 />
                 <p className="text-[11px] text-zinc-500">Padrão: 20 avanços</p>
               </div>
+              <div className="space-y-2 sm:col-span-2">
+                <label
+                  htmlFor="catalogLimitCount"
+                  className="block text-xs font-medium text-zinc-300"
+                >
+                  Limite de transmissões selecionadas no catálogo
+                </label>
+                <input
+                  id="catalogLimitCount"
+                  type="number"
+                  step="1"
+                  min="1"
+                  max="1000"
+                  value={catalogLimitCount}
+                  onChange={(e) => setCatalogLimitCount(e.target.value)}
+                  className="w-full px-3.5 py-2.5 rounded-xl bg-zinc-950 border border-zinc-800 text-sm font-mono tabular-nums text-white focus:outline-none focus:border-rose-500"
+                />
+                <p className="text-[11px] text-zinc-500">
+                  Padrão: 2 transmissões (bloqueia ao tentar abrir a 3ª)
+                </p>
+              </div>
             </div>
 
             <div className="space-y-3 pt-2 border-t border-zinc-800">
@@ -480,12 +513,27 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   className="w-5 h-5 accent-rose-600 cursor-pointer"
                 />
               </label>
+
+              <label className="flex items-center justify-between gap-4 p-3 rounded-xl bg-zinc-950/70 border border-zinc-800/80 cursor-pointer">
+                <div>
+                  <div className="text-sm font-medium text-white">Ativar limite do catálogo</div>
+                  <div className="text-xs text-zinc-400">
+                    Exibe o paywall quando o usuário tenta abrir uma transmissão além do limite permitido no catálogo.
+                  </div>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={catalogLimitEnabled}
+                  onChange={(e) => setCatalogLimitEnabled(e.target.checked)}
+                  className="w-5 h-5 accent-rose-600 cursor-pointer"
+                />
+              </label>
             </div>
 
             <button
               type="submit"
               disabled={savingSettings}
-              className="inline-flex items-center gap-2 px-5 py-2.5 min-h-[44px] rounded-xl bg-rose-600 hover:bg-rose-500 disabled:opacity-50 text-white text-sm font-semibold transition-colors cursor-pointer"
+              className="btn-neon-rose btn-neon-float inline-flex items-center gap-2 px-5 py-2.5 min-h-[44px] rounded-xl disabled:opacity-50 text-white text-sm font-semibold cursor-pointer"
             >
               <Save className="w-4 h-4" />
               {savingSettings ? 'Salvando...' : 'Salvar configurações'}
@@ -703,7 +751,11 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                           {actor.scrollCount}
                         </td>
                         <td className="py-3 px-4 text-rose-400">
-                          {actor.blockedReason === 'time_limit' ? 'Limite de tempo' : 'Limite de scrolls'}
+                          {actor.blockedReason === 'time_limit'
+                            ? 'Limite de tempo'
+                            : actor.blockedReason === 'catalog_limit'
+                              ? 'Limite do catálogo'
+                              : 'Limite de scrolls'}
                         </td>
                         <td className="py-3 px-4 text-zinc-400 font-mono tabular-nums text-xs">
                           {formatDate(actor.updatedAt)}

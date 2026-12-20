@@ -4,7 +4,9 @@ import {
   ChevronDown,
   ChevronUp,
   Coins,
+  Eye,
   Loader2,
+  Maximize2,
   MessageSquare,
   Pause,
   Play,
@@ -12,7 +14,9 @@ import {
   Send,
   Volume2,
   VolumeX,
+  X,
 } from 'lucide-react';
+import { BrandLogo } from './BrandLogo';
 import { fetchStreamComments } from '../services/accessApi';
 import type { LiveComment, StreamItem } from '../shared/types';
 
@@ -23,11 +27,13 @@ interface StreamPlayerProps {
   isActive: boolean;
   isPreloading?: boolean;
   isLocked: boolean;
+  isCleanFullscreen?: boolean;
   canGoPrev: boolean;
   canGoNext: boolean;
   onNavigate: (direction: 'prev' | 'next') => void;
   onPlaybackStateChange: (state: PlayerPlaybackState) => void;
   onOpenSubscribe: () => void;
+  onToggleFullscreen: () => void;
 }
 
 export const StreamPlayer: React.FC<StreamPlayerProps> = ({
@@ -35,11 +41,13 @@ export const StreamPlayer: React.FC<StreamPlayerProps> = ({
   isActive,
   isPreloading = false,
   isLocked,
+  isCleanFullscreen = false,
   canGoPrev,
   canGoNext,
   onNavigate,
   onPlaybackStateChange,
   onOpenSubscribe,
+  onToggleFullscreen,
 }) => {
   const [userPaused, setUserPaused] = useState(false);
   const [muted, setMuted] = useState(true);
@@ -431,8 +439,29 @@ export const StreamPlayer: React.FC<StreamPlayerProps> = ({
         </div>
       ) : (
         <>
-          {/* Center Stage Canvas (9:16 vertical framing on desktop, edge-to-edge on mobile) */}
-          <div className="relative w-full h-full max-w-[540px] mx-auto bg-zinc-900 overflow-hidden md:border-x md:border-zinc-800/70">
+          {/* Center Stage Canvas (expands responsively to exact viewport / preview size in clean fullscreen) */}
+          <div
+            className={`relative w-full h-full mx-auto overflow-hidden transition-all duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+              isCleanFullscreen
+                ? 'max-w-none border-x-0 bg-black'
+                : 'max-w-[540px] bg-zinc-900 md:border-x md:border-zinc-800/70'
+            }`}
+          >
+            {/* Subtle blurred ambient fill behind wide-screen desktop clean fullscreen video */}
+            {isCleanFullscreen && imageStage !== 'broken' && (
+              <img
+                src={
+                  imageStage === 'live'
+                    ? stream.previewImage
+                    : stream.fallbackPreviewImage || stream.previewImage
+                }
+                alt=""
+                aria-hidden="true"
+                referrerPolicy="no-referrer"
+                className="hidden md:block absolute inset-0 w-full h-full object-cover scale-110 blur-2xl opacity-35 pointer-events-none"
+              />
+            )}
+
             {/* Poster / Background Image visible until first video frame renders */}
             {imageStage !== 'broken' ? (
               <img
@@ -450,9 +479,9 @@ export const StreamPlayer: React.FC<StreamPlayerProps> = ({
                     setImageStage('broken');
                   }
                 }}
-                className={`absolute inset-0 w-full h-full object-cover transition-opacity duration-300 ${
-                  userPaused ? 'brightness-75' : ''
-                }`}
+                className={`absolute inset-0 w-full h-full transition-opacity duration-300 ${
+                  isCleanFullscreen ? 'object-cover md:object-contain' : 'object-cover'
+                } ${userPaused ? 'brightness-75' : ''}`}
               />
             ) : (
               <div className="absolute inset-0 w-full h-full bg-gradient-to-br from-zinc-900 via-zinc-950 to-rose-950/30 flex items-center justify-center">
@@ -494,22 +523,70 @@ export const StreamPlayer: React.FC<StreamPlayerProps> = ({
                     setIsBuffering(true);
                   }
                 }}
-                className={`relative z-[5] w-full h-full object-cover transition-opacity duration-200 ${
-                  hasFirstFrame ? 'opacity-100' : 'opacity-0'
-                } ${userPaused ? 'brightness-75' : ''}`}
+                className={`absolute inset-0 z-[5] w-full h-full transition-opacity duration-200 ${
+                  isCleanFullscreen ? 'object-cover md:object-contain' : 'object-cover'
+                } ${hasFirstFrame ? 'opacity-100' : 'opacity-0'} ${userPaused ? 'brightness-75' : ''}`}
               />
             )}
 
-            {/* Measured contrast scrims for legibility */}
-            <div className="pointer-events-none absolute inset-x-0 top-0 h-32 bg-gradient-to-b from-black/80 via-black/35 to-transparent z-10" />
-            <div className="pointer-events-none absolute inset-x-0 bottom-0 h-56 bg-gradient-to-t from-black/95 via-black/55 to-transparent z-10" />
+            {/* Measured contrast scrims for legibility (hidden in clean fullscreen) */}
+            {!isCleanFullscreen && (
+              <>
+                <div className="pointer-events-none absolute inset-x-0 top-0 h-32 bg-gradient-to-b from-black/80 via-black/35 to-transparent z-10" />
+                <div className="pointer-events-none absolute inset-x-0 bottom-0 h-48 bg-gradient-to-t from-black/95 via-black/50 to-transparent z-10" />
+              </>
+            )}
 
-            {/* Tap center stage to play/pause */}
+            {/* Instagram Live-style top status & viewers badge (hidden in clean fullscreen) */}
+            {isActive && !isCleanFullscreen && (
+              <div className="animate-header-enter pointer-events-none absolute top-[54px] left-3.5 z-20 flex items-center gap-1.5">
+                <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-rose-600 text-white text-[10px] font-bold uppercase tracking-wide shadow-[0_0_14px_rgba(244,63,94,0.55)]">
+                  Ao vivo
+                </span>
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-black/50 backdrop-blur-md text-white text-[11px] font-mono tabular-nums border border-white/10">
+                  <Eye className="w-3 h-3 text-white/90" />
+                  {stream.viewers.toLocaleString('pt-BR')}
+                </span>
+              </div>
+            )}
+
+            {/* Clean fullscreen overlay: ONLY DramasLive logo, Ao vivo badge, viewer count, and X exit button */}
+            {isActive && isCleanFullscreen && (
+              <div className="absolute top-[max(0.875rem,env(safe-area-inset-top))] inset-x-3.5 z-40 flex items-center justify-between gap-2 pointer-events-none">
+                <BrandLogo className="h-[22px] sm:h-[26px]" />
+
+                <div className="pointer-events-none flex items-center gap-1.5">
+                  <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-rose-600 text-white text-[10px] font-bold uppercase tracking-wide shadow-[0_0_14px_rgba(244,63,94,0.55)]">
+                    Ao vivo
+                  </span>
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-black/55 backdrop-blur-md text-white text-[11px] font-mono tabular-nums border border-white/10">
+                    <Eye className="w-3 h-3 text-white/90" />
+                    {stream.viewers.toLocaleString('pt-BR')}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onToggleFullscreen();
+                    }}
+                    aria-label="Sair da tela cheia"
+                    title="Sair da tela cheia (Esc)"
+                    className="pointer-events-auto ml-0.5 w-8 h-8 rounded-full bg-black/55 hover:bg-black/80 backdrop-blur-md border border-white/15 flex items-center justify-center text-white/95 hover:text-white transition-colors cursor-pointer"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {/* Tap screen to play/pause */}
             <button
               type="button"
               onClick={togglePlayPause}
               aria-label={userPaused ? 'Continuar transmissão' : 'Pausar transmissão'}
-              className="absolute inset-x-16 inset-y-24 z-10 cursor-pointer focus:outline-none"
+              className={`absolute z-10 cursor-pointer focus:outline-none ${
+                isCleanFullscreen ? 'inset-0' : 'left-0 right-16 top-16 bottom-36'
+              }`}
             />
 
             {/* Initial Loading Overlay (only shown before first frame renders so playback never vanishes) */}
@@ -533,153 +610,147 @@ export const StreamPlayer: React.FC<StreamPlayerProps> = ({
                     Reprodução pausada
                   </p>
                   <p className="text-xs text-zinc-300">
-                    Toque no centro da tela para continuar assistindo.
+                    Toque na tela para continuar assistindo.
                   </p>
                 </div>
               </div>
             )}
 
-            {/* Bottom Info + Floating Live Comments Overlay */}
-            <div className="absolute bottom-5 left-4 right-20 z-20 flex flex-col gap-3">
-              {/* Live Comments Stream */}
-              {isActive && showComments && comments.length > 0 && (
-                <div
-                  aria-label="Comentários ao vivo"
-                  className="pointer-events-none max-h-[168px] overflow-hidden flex flex-col justify-end gap-1.5 [mask-image:linear-gradient(to_bottom,transparent_0%,black_22%,black_100%)]"
-                >
-                  {comments.slice(-8).map((c) => (
-                    <div
-                      key={c.id}
-                      className="w-fit max-w-full rounded-lg bg-black/45 backdrop-blur-[2px] px-2.5 py-1 text-xs leading-snug text-zinc-100 shadow-sm"
-                    >
-                      {c.type === 'tip' || c.type === 'lovense' ? (
-                        <span className="inline-flex flex-wrap items-center gap-1.5">
-                          <Coins className="w-3 h-3 text-amber-400 shrink-0" />
-                          <span className="font-semibold text-amber-300">{c.author}</span>
-                          {c.tokens !== undefined && c.tokens > 0 && (
-                            <span className="font-mono tabular-nums text-[11px] font-semibold text-amber-200">
-                              +{c.tokens} tk
-                            </span>
-                          )}
-                          <span className="text-zinc-100/95 break-words">{c.body}</span>
-                        </span>
-                      ) : (
-                        <span className="break-words">
-                          <span
-                            className={`font-semibold mr-1.5 ${
-                              c.isModel ? 'text-rose-400' : 'text-zinc-300'
-                            }`}
-                          >
-                            {c.author}
-                            {c.isModel ? ' (Modelo)' : ''}:
+            {/* Bottom Info + Floating Live Comments Overlay (completely unmounted in clean fullscreen) */}
+            {!isCleanFullscreen && (
+              <div className="animate-section-enter absolute bottom-5 left-4 right-20 z-20 flex flex-col gap-3">
+                {/* Live Comments Stream */}
+                {isActive && showComments && comments.length > 0 && (
+                  <div
+                    aria-label="Comentários ao vivo"
+                    className="pointer-events-none max-h-[168px] overflow-hidden flex flex-col justify-end gap-1.5 [mask-image:linear-gradient(to_bottom,transparent_0%,black_22%,black_100%)]"
+                  >
+                    {comments.slice(-8).map((c) => (
+                      <div
+                        key={c.id}
+                        className="animate-comment-enter w-fit max-w-full rounded-lg bg-black/45 backdrop-blur-[2px] px-2.5 py-1 text-xs leading-snug text-zinc-100 shadow-sm"
+                      >
+                        {c.type === 'tip' || c.type === 'lovense' ? (
+                          <span className="inline-flex flex-wrap items-center gap-1.5">
+                            <Coins className="w-3 h-3 text-amber-400 shrink-0" />
+                            <span className="font-semibold text-amber-300">{c.author}</span>
+                            {c.tokens !== undefined && c.tokens > 0 && (
+                              <span className="font-mono tabular-nums text-[11px] font-semibold text-amber-200">
+                                +{c.tokens} tk
+                              </span>
+                            )}
+                            <span className="text-zinc-100/95 break-words">{c.body}</span>
                           </span>
-                          <span className="text-white/95">{c.body}</span>
-                        </span>
-                      )}
-                    </div>
-                  ))}
-                </div>
-              )}
+                        ) : (
+                          <span className="break-words">
+                            <span
+                              className={`font-semibold mr-1.5 ${
+                                c.isModel ? 'text-rose-400' : 'text-zinc-300'
+                              }`}
+                            >
+                              {c.author}
+                              {c.isModel ? ' (Modelo)' : ''}:
+                            </span>
+                            <span className="text-white/95">{c.body}</span>
+                          </span>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
 
-              <div className="space-y-2">
-                <div className="flex items-center gap-2 text-xs text-zinc-200">
-                  <span className="inline-flex items-center gap-1.5 font-semibold text-rose-400">
-                    <span className="w-2 h-2 rounded-full bg-rose-500 animate-pulse" />
-                    AO VIVO
+                <h2 className="text-lg font-bold font-display text-white tracking-tight leading-snug drop-shadow">
+                  {stream.displayName}
+                </h2>
+
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onOpenSubscribe();
+                  }}
+                  className="btn-neon-glass w-full flex items-center justify-between gap-3 px-3.5 py-2.5 min-h-[44px] rounded-xl bg-black/55 hover:bg-black/75 backdrop-blur-md text-xs text-zinc-200 cursor-pointer"
+                >
+                  <span className="truncate">Comentar ao vivo...</span>
+                  <span className="inline-flex items-center gap-1.5 font-semibold text-rose-400 shrink-0">
+                    Comentar
+                    <Send className="w-3.5 h-3.5" />
                   </span>
-                  <span aria-hidden="true" className="text-zinc-500">·</span>
-                  <span className="tabular-nums font-mono text-zinc-300">
-                    {stream.viewers.toLocaleString('pt-BR')} assistindo
-                  </span>
-                  <span aria-hidden="true" className="text-zinc-500">·</span>
-                  <span className="text-zinc-300 truncate">{stream.category}</span>
-                </div>
-
-                <div>
-                  <h2 className="text-xl font-bold font-display text-white tracking-tight leading-snug">
-                    {stream.displayName}
-                  </h2>
-                  <p className="text-sm text-zinc-300 line-clamp-2 mt-0.5">
-                    {stream.title}
-                  </p>
-                </div>
-
-                <div className="flex items-center gap-2 text-xs text-zinc-400">
-                  <span>@{stream.username}</span>
-                  <span aria-hidden="true">·</span>
-                  <span>{stream.tags.join(' · ')}</span>
-                </div>
+                </button>
               </div>
+            )}
 
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onOpenSubscribe();
-                }}
-                className="w-full flex items-center justify-between gap-3 px-3.5 py-2.5 min-h-[44px] rounded-xl bg-black/55 hover:bg-black/75 border border-white/15 backdrop-blur-md text-xs text-zinc-200 transition-colors cursor-pointer"
-              >
-                <span className="truncate">Comentar ao vivo...</span>
-                <span className="inline-flex items-center gap-1.5 font-semibold text-rose-400 shrink-0">
-                  Comentar
-                  <Send className="w-3.5 h-3.5" />
-                </span>
-              </button>
-            </div>
+            {/* Right Action Rail (completely unmounted in clean fullscreen) */}
+            {!isCleanFullscreen && (
+              <div className="animate-rail-enter absolute right-3 bottom-6 z-30 flex flex-col items-center gap-3">
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onToggleFullscreen();
+                  }}
+                  aria-label="Tela cheia"
+                  title="Maximizar tela limpa"
+                  className="btn-neon-glass btn-fullscreen-pulse w-11 h-11 min-w-[44px] min-h-[44px] rounded-full bg-black/60 hover:bg-black/80 backdrop-blur-md flex items-center justify-center text-white cursor-pointer"
+                >
+                  <Maximize2 className="w-4 h-4 text-zinc-200" />
+                </button>
 
-            {/* Right Action Rail (Play/Pause, Mute, Comments Toggle, Prev/Next Feed Controls) */}
-            <div className="absolute right-3 bottom-6 z-20 flex flex-col items-center gap-3">
-              <button
-                type="button"
-                onClick={togglePlayPause}
-                aria-label={userPaused ? 'Reproduzir' : 'Pausar'}
-                className="w-11 h-11 min-w-[44px] min-h-[44px] rounded-full bg-black/60 hover:bg-black/80 border border-white/15 backdrop-blur-md flex items-center justify-center text-white transition-colors cursor-pointer"
-              >
-                {userPaused ? <Play className="w-5 h-5 fill-white ml-0.5" /> : <Pause className="w-5 h-5" />}
-              </button>
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setMuted((m) => !m);
+                  }}
+                  aria-label={muted ? 'Ativar áudio' : 'Silenciar áudio'}
+                  className="btn-neon-glass w-11 h-11 min-w-[44px] min-h-[44px] rounded-full bg-black/60 hover:bg-black/80 backdrop-blur-md flex items-center justify-center text-white cursor-pointer"
+                >
+                  {muted ? <VolumeX className="w-5 h-5 text-zinc-300" /> : <Volume2 className="w-5 h-5 text-rose-400" />}
+                </button>
 
-              <button
-                type="button"
-                onClick={() => setMuted((m) => !m)}
-                aria-label={muted ? 'Ativar áudio' : 'Silenciar áudio'}
-                className="w-11 h-11 min-w-[44px] min-h-[44px] rounded-full bg-black/60 hover:bg-black/80 border border-white/15 backdrop-blur-md flex items-center justify-center text-white transition-colors cursor-pointer"
-              >
-                {muted ? <VolumeX className="w-5 h-5 text-zinc-300" /> : <Volume2 className="w-5 h-5 text-rose-400" />}
-              </button>
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setShowComments((v) => !v);
+                  }}
+                  aria-label={showComments ? 'Ocultar comentários' : 'Mostrar comentários'}
+                  className="btn-neon-glass w-11 h-11 min-w-[44px] min-h-[44px] rounded-full bg-black/60 hover:bg-black/80 backdrop-blur-md flex items-center justify-center text-white cursor-pointer"
+                >
+                  <MessageSquare
+                    className={`w-4 h-4 ${showComments ? 'text-rose-400' : 'text-zinc-400'}`}
+                  />
+                </button>
 
-              <button
-                type="button"
-                onClick={() => setShowComments((v) => !v)}
-                aria-label={showComments ? 'Ocultar comentários' : 'Mostrar comentários'}
-                className="w-11 h-11 min-w-[44px] min-h-[44px] rounded-full bg-black/60 hover:bg-black/80 border border-white/15 backdrop-blur-md flex items-center justify-center text-white transition-colors cursor-pointer"
-              >
-                <MessageSquare
-                  className={`w-4 h-4 ${showComments ? 'text-rose-400' : 'text-zinc-400'}`}
-                />
-              </button>
+                <div className="h-px w-6 bg-white/15 my-0.5" />
 
-              <div className="h-px w-6 bg-white/15 my-0.5" />
+                <button
+                  type="button"
+                  disabled={!canGoPrev}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onNavigate('prev');
+                  }}
+                  aria-label="Transmissão anterior"
+                  className="btn-neon-glass w-11 h-11 min-w-[44px] min-h-[44px] rounded-full bg-black/60 hover:bg-black/80 disabled:opacity-30 disabled:cursor-not-allowed backdrop-blur-md flex items-center justify-center text-white cursor-pointer"
+                >
+                  <ChevronUp className="w-5 h-5" />
+                </button>
 
-              <button
-                type="button"
-                disabled={!canGoPrev}
-                onClick={() => onNavigate('prev')}
-                aria-label="Transmissão anterior"
-                className="w-11 h-11 min-w-[44px] min-h-[44px] rounded-full bg-black/60 hover:bg-black/80 disabled:opacity-30 disabled:cursor-not-allowed border border-white/15 backdrop-blur-md flex items-center justify-center text-white transition-colors cursor-pointer"
-              >
-                <ChevronUp className="w-5 h-5" />
-              </button>
-
-              <button
-                type="button"
-                disabled={!canGoNext}
-                onClick={() => onNavigate('next')}
-                aria-label="Próxima transmissão"
-                className="w-11 h-11 min-w-[44px] min-h-[44px] rounded-full bg-rose-600 hover:bg-rose-500 disabled:opacity-30 disabled:cursor-not-allowed border border-rose-400/30 shadow-lg shadow-rose-950/50 flex items-center justify-center text-white transition-colors cursor-pointer"
-              >
-                <ChevronDown className="w-5 h-5" />
-              </button>
-            </div>
+                <button
+                  type="button"
+                  disabled={!canGoNext}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onNavigate('next');
+                  }}
+                  aria-label="Próxima transmissão"
+                  className="btn-neon-rose btn-neon-float w-11 h-11 min-w-[44px] min-h-[44px] rounded-full disabled:opacity-30 disabled:cursor-not-allowed flex items-center justify-center text-white cursor-pointer"
+                >
+                  <ChevronDown className="w-5 h-5" />
+                </button>
+              </div>
+            )}
           </div>
         </>
       )}

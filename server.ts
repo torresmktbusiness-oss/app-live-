@@ -268,6 +268,28 @@ function setVisitorCookie(req: express.Request, res: express.Response, signedTok
   res.append('Set-Cookie', parts.join('; '));
 }
 
+function isDevPreviewRequest(req: express.Request): boolean {
+  const candidates = [
+    req.headers['x-forwarded-host'],
+    req.headers.host,
+    req.headers.origin,
+    req.headers.referer,
+  ]
+    .filter((v): v is string => typeof v === 'string')
+    .join(' ')
+    .toLowerCase();
+
+  if (!candidates || candidates.includes('ais-pre-')) {
+    return false;
+  }
+
+  return (
+    candidates.includes('ais-dev-') ||
+    candidates.includes('localhost') ||
+    candidates.includes('127.0.0.1')
+  );
+}
+
 async function resolveCallerIdentity(
   req: express.Request,
   res: express.Response
@@ -378,6 +400,8 @@ interface StripchatApiModel {
   broadcastHD?: boolean;
   isHd?: boolean;
   isMobile?: boolean;
+  isNew?: boolean;
+  isLovense?: boolean;
   isLive?: boolean;
   isOnline?: boolean;
   stream?: {
@@ -575,6 +599,206 @@ async function fetchStripchatStreams(): Promise<StreamItem[]> {
   return refreshStripchatStreams();
 }
 
+const cachedCatalogPages = new Map<
+  number,
+  { fetchedAt: number; items: StreamItem[]; total: number; hasMore: boolean }
+>();
+
+function mapModelToStreamItem(m: StripchatApiModel, idx: number, nowSec: number): StreamItem {
+  const username = m.username!;
+  const modelId = m.id !== undefined ? String(m.id) : undefined;
+  const ts = m.snapshotTimestamp ? String(m.snapshotTimestamp) : String(nowSec);
+  const liveSnapshot =
+    m.snapshotUrl ||
+    (modelId
+      ? `https://img.doppiocdn.com/thumbs/${ts}/${modelId}`
+      : FALLBACK_IMAGES[idx % FALLBACK_IMAGES.length]);
+  const fallbackThumb =
+    m.previewUrlThumbBig ||
+    m.previewUrlThumbSmall ||
+    m.previewUrl ||
+    m.avatarUrl ||
+    FALLBACK_IMAGES[idx % FALLBACK_IMAGES.length];
+
+  const primaryHls =
+    m.stream?.urls?.['480p'] ||
+    m.stream?.url ||
+    m.stream?.urls?.original ||
+    (modelId
+      ? `https://edge-hls.saawsedge.com/hls/${modelId}/master/${modelId}_480p.m3u8`
+      : m.hlsPlaylist);
+  const fallbackHls =
+    m.stream?.urls?.['240p'] ||
+    m.stream?.urls?.abr ||
+    (modelId ? `https://edge-hls.saawsedge.com/hls/${modelId}/master/${modelId}.m3u8` : undefined);
+
+  const isHd = Boolean(m.broadcastHD || m.isHd);
+  const isMobile = Boolean(m.isMobile);
+  const isNew = Boolean(m.isNew);
+  const isLovense = Boolean(m.isLovense);
+
+  const statusLabel =
+    m.status === 'public'
+      ? 'Pública'
+      : m.status === 'p2p'
+        ? 'Privado P2P'
+        : m.status === 'groupShow'
+          ? 'Show em Grupo'
+          : 'Ao Vivo';
+
+  const tags = ['Brasil', isHd ? 'HD' : 'Ao Vivo'];
+  if (isNew) tags.push('Novata');
+  else tags.push(statusLabel);
+
+  return {
+    id: `sc_br_${modelId ?? username}`,
+    modelId,
+    username,
+    displayName: m.name || username,
+    title: `Transmissão Brasileira ao Vivo · ${username}`,
+    category: m.broadcastGender === 'group' ? 'Grupo · Brasil' : 'Brasileiras · Ao Vivo',
+    country: 'br',
+    viewers: typeof m.viewersCount === 'number' ? m.viewersCount : 0,
+    isLive: true,
+    stripchatEmbedUrl: '',
+    previewImage: liveSnapshot,
+    fallbackPreviewImage: fallbackThumb,
+    hlsPlaylist: primaryHls,
+    hlsFallbackPlaylist: fallbackHls,
+    tags,
+    isHd,
+    isMobile,
+    isNew,
+    isLovense,
+  };
+}
+
+async function fetchBrazilianCatalog(offset = 0, limit = 60): Promise<{
+  items: StreamItem[];
+  total: number;
+  hasMore: boolean;
+}> {
+  const safeOffset = Math.max(0, Math.min(600, Math.floor(offset)));
+  const safeLimit = Math.max(12, Math.min(60, Math.floor(limit)));
+  const cached = cachedCatalogPages.get(safeOffset);
+  if (cached && Date.now() - cached.fetchedAt < 30_000) {
+    return { items: cached.items, total: cached.total, hasMore: cached.hasMore };
+  }
+
+  const seen = new Map<string, StripchatApiModel>();
+  let totalFiltered = 0;
+
+  // Fetch directly from the exact endpoint backing https://br.stripchat.com/girls/brazilian
+  const batchOffsets = [safeOffset, safeOffset + 40];
+  await Promise.all(
+    batchOffsets.map(async (pageOffset) => {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 4500);
+      try {
+        const resp = await fetch(
+          `https://br.stripchat.com/api/front/models?limit=40&offset=${pageOffset}&primaryTag=girls&parentTag=brazilian`,
+          {
+            signal: controller.signal,
+            headers: {
+              Accept: 'application/json',
+              'Accept-Language': 'pt-BR,pt;q=0.9',
+              Referer: 'https://br.stripchat.com/girls/brazilian',
+              'User-Agent': 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36',
+            },
+          }
+        );
+        if (!resp.ok) return;
+        const data = (await resp.json()) as {
+          models?: StripchatApiModel[];
+          filteredCount?: number;
+        };
+        if (typeof data?.filteredCount === 'number' && data.filteredCount > totalFiltered) {
+          totalFiltered = data.filteredCount;
+        }
+        if (!Array.isArray(data?.models)) return;
+        for (const m of data.models) {
+          if (
+            typeof m.username === 'string' &&
+            /^[a-zA-Z0-9_\-]+$/.test(m.username) &&
+            m.status === 'public' &&
+            m.isLive === true &&
+            m.isOnline === true &&
+            m.id !== undefined &&
+            !seen.has(m.username)
+          ) {
+            seen.set(m.username, m);
+          }
+        }
+      } catch {
+        // Ignore single batch error
+      } finally {
+        clearTimeout(timer);
+      }
+    })
+  );
+
+  // Fallback to go.myavlive.com if Stripchat front API returned nothing
+  if (seen.size === 0 && safeOffset === 0) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 4000);
+    try {
+      const resp = await fetch(
+        'https://go.myavlive.com/api/models?tag=girls/brazilian&limit=100&strict=true',
+        {
+          signal: controller.signal,
+          headers: {
+            Accept: 'application/json',
+            'Accept-Language': 'pt-BR,pt;q=0.9',
+            'User-Agent': 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36',
+          },
+        }
+      );
+      if (resp.ok) {
+        const data = (await resp.json()) as { models?: StripchatApiModel[] };
+        for (const m of data?.models ?? []) {
+          if (
+            typeof m.username === 'string' &&
+            /^[a-zA-Z0-9_\-]+$/.test(m.username) &&
+            m.status === 'public' &&
+            m.stream?.url &&
+            !seen.has(m.username)
+          ) {
+            seen.set(m.username, m);
+          }
+        }
+      }
+    } catch {
+      // Fallback handled below
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  const models = Array.from(seen.values());
+  if (models.length === 0) {
+    const fallbackItems = cached?.items ?? (safeOffset === 0 ? await fetchStripchatStreams() : []);
+    return {
+      items: fallbackItems,
+      total: fallbackItems.length,
+      hasMore: false,
+    };
+  }
+
+  const nowSec = Math.floor(Date.now() / 1000);
+  const items = models.slice(0, safeLimit).map((m, idx) => mapModelToStreamItem(m, idx, nowSec));
+  const total = Math.max(totalFiltered, safeOffset + items.length);
+  const hasMore = safeOffset + 80 < Math.min(totalFiltered || 0, 480);
+
+  cachedCatalogPages.set(safeOffset, {
+    fetchedAt: Date.now(),
+    items,
+    total,
+    hasMore,
+  });
+
+  return { items, total, hasMore };
+}
+
 interface StripchatChatMessage {
   id?: number | string;
   type?: string;
@@ -765,6 +989,20 @@ async function startServer() {
     res.json({ streams });
   });
 
+  // Live Brazilian girls catalog (mirrors https://br.stripchat.com/girls/brazilian)
+  app.get('/api/catalog/brazilian', async (req, res) => {
+    try {
+      const offsetRaw = Number(req.query.offset ?? 0);
+      const limitRaw = Number(req.query.limit ?? 60);
+      const offset = Number.isFinite(offsetRaw) ? offsetRaw : 0;
+      const limit = Number.isFinite(limitRaw) ? limitRaw : 60;
+      const catalog = await fetchBrazilianCatalog(offset, limit);
+      res.json(catalog);
+    } catch {
+      res.status(500).json({ error: 'Erro ao carregar catálogo brasileiro.' });
+    }
+  });
+
   // Live chat comments for a specific stream room
   app.get('/api/streams/:modelId/chat', async (req, res) => {
     const modelId = req.params.modelId;
@@ -780,6 +1018,9 @@ async function startServer() {
   app.get('/api/access/status', async (req, res) => {
     try {
       const caller = await resolveCallerIdentity(req, res);
+      if (req.query.previewReset === '1' && isDevPreviewRequest(req)) {
+        await store.resetActorConsumption(caller.actorId);
+      }
       const state = await store.getStatus(caller);
       res.json({ ...state, visitorToken: caller.visitorToken });
     } catch (err) {
@@ -799,6 +1040,7 @@ async function startServer() {
       }
 
       const body = req.body as {
+        previewReset?: boolean;
         firestoreRecord?: {
           accumulatedSeconds?: number;
           scrollCount?: number;
@@ -807,12 +1049,20 @@ async function startServer() {
         };
       };
 
+      const allowPreviewReset = Boolean(body?.previewReset) && isDevPreviewRequest(req);
+      if (allowPreviewReset) {
+        if (caller.visitorId) {
+          await store.resetActorConsumption(caller.visitorId);
+        }
+        await store.resetActorConsumption(caller.userId);
+      }
+
       const state = await store.linkVisitorToUser({
         visitorId: caller.visitorId,
         userId: caller.userId,
         email: caller.email,
         displayName: caller.displayName,
-        firestoreRecord: body?.firestoreRecord,
+        firestoreRecord: allowPreviewReset ? undefined : body?.firestoreRecord,
       });
 
       res.json({ ...state, visitorToken: caller.visitorToken });
@@ -876,6 +1126,37 @@ async function startServer() {
     } catch (err) {
       res.status(500).json({
         error: err instanceof Error ? err.message : 'Erro ao contabilizar avanço.',
+      });
+    }
+  });
+
+  // Atomic catalog selection limit check (max 2 free selections before paywall)
+  app.post('/api/access/catalog-select', async (req, res) => {
+    try {
+      const caller = await resolveCallerIdentity(req, res);
+      const body = req.body as { streamId?: unknown };
+      const streamId =
+        typeof body?.streamId === 'string' && /^[a-zA-Z0-9_\-]{1,100}$/.test(body.streamId)
+          ? body.streamId
+          : '';
+      if (!streamId) {
+        res.status(400).json({ error: 'streamId inválido.' });
+        return;
+      }
+
+      const state = await store.recordCatalogSelection({
+        actorId: caller.actorId,
+        actorType: caller.actorType,
+        userId: caller.userId,
+        email: caller.email,
+        displayName: caller.displayName,
+        streamId,
+      });
+
+      res.json({ ...state, visitorToken: caller.visitorToken });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Erro ao validar acesso no catálogo.',
       });
     }
   });
@@ -981,8 +1262,10 @@ async function startServer() {
       const body = req.body as {
         timeLimitMinutes?: number;
         scrollLimitCount?: number;
+        catalogLimitCount?: number;
         timeLimitEnabled?: boolean;
         scrollLimitEnabled?: boolean;
+        catalogLimitEnabled?: boolean;
       };
       const updated = await store.updateSettings(body);
       res.json({ settings: updated, overview: store.getAdminOverview() });

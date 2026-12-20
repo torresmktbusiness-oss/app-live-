@@ -96,16 +96,30 @@ export async function fetchStreamComments(modelId: string): Promise<LiveComment[
   return Array.isArray(data.comments) ? data.comments : [];
 }
 
-export async function fetchAccessStatus(): Promise<AccessStateResponse> {
-  return requestJson<AccessStateResponse>('/api/access/status');
+export async function fetchBrazilianCatalog(
+  offset = 0,
+  limit = 60
+): Promise<{ items: StreamItem[]; total: number; hasMore: boolean }> {
+  return requestJson<{ items: StreamItem[]; total: number; hasMore: boolean }>(
+    `/api/catalog/brazilian?offset=${encodeURIComponent(String(offset))}&limit=${encodeURIComponent(String(limit))}`
+  );
+}
+
+export async function fetchAccessStatus(previewReset = false): Promise<AccessStateResponse> {
+  const url = previewReset ? '/api/access/status?previewReset=1' : '/api/access/status';
+  return requestJson<AccessStateResponse>(url);
 }
 
 export async function linkAccountConsumption(
-  firestoreRecord?: FirestoreConsumptionSnapshot | null
+  firestoreRecord?: FirestoreConsumptionSnapshot | null,
+  previewReset = false
 ): Promise<AccessStateResponse> {
   return requestJson<AccessStateResponse>('/api/access/link', {
     method: 'POST',
-    body: JSON.stringify({ firestoreRecord: firestoreRecord ?? undefined }),
+    body: JSON.stringify({
+      firestoreRecord: firestoreRecord ?? undefined,
+      previewReset,
+    }),
   });
 }
 
@@ -123,6 +137,13 @@ export async function sendScrollAdvance(
   return requestJson<AccessStateResponse>('/api/access/scroll', {
     method: 'POST',
     body: JSON.stringify({ direction, scrollId }),
+  });
+}
+
+export async function sendCatalogSelection(streamId: string): Promise<AccessStateResponse> {
+  return requestJson<AccessStateResponse>('/api/access/catalog-select', {
+    method: 'POST',
+    body: JSON.stringify({ streamId }),
   });
 }
 

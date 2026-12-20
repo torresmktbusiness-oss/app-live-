@@ -38,6 +38,7 @@ interface DatabaseSchema {
   subscriptions: Record<string, SubscriptionRecord>;
   orders: Record<string, PendingOrder>;
   processedScrollIds: Record<string, string[]>;
+  catalogSelectedIds: Record<string, string[]>;
   lastTickAtMs: Record<string, number>;
   visitorLinks: Record<string, string>; // visitorId -> userId
   admins: string[];
@@ -52,8 +53,10 @@ const BOOTSTRAP_ADMIN_EMAIL = 'leonardotvnovalimoeiro@gmail.com';
 const DEFAULT_SETTINGS: PlatformSettings = {
   timeLimitMinutes: 1,
   scrollLimitCount: 20,
+  catalogLimitCount: 2,
   timeLimitEnabled: true,
   scrollLimitEnabled: false,
+  catalogLimitEnabled: true,
   updatedAt: new Date().toISOString(),
 };
 
@@ -112,14 +115,23 @@ class StoreManager {
         const hasNewUnlockSchema =
           Array.isArray(parsed.plans) &&
           parsed.plans.some((p) => p.planId === 'plan_unlock');
-        const settings = parsed.settings ?? { ...DEFAULT_SETTINGS };
+        const settings: PlatformSettings = {
+          ...DEFAULT_SETTINGS,
+          ...(parsed.settings ?? {}),
+        };
         const prevVersion = parsed.schemaVersion ?? 1;
         const needsV3Upgrade = prevVersion < 3;
+        const needsV4Upgrade = prevVersion < 4;
 
         if (needsV3Upgrade) {
           settings.timeLimitMinutes = 1;
           settings.timeLimitEnabled = true;
           settings.scrollLimitEnabled = false;
+          settings.updatedAt = new Date().toISOString();
+        }
+        if (needsV4Upgrade) {
+          settings.catalogLimitCount = 2;
+          settings.catalogLimitEnabled = true;
           settings.updatedAt = new Date().toISOString();
         }
 
@@ -129,13 +141,14 @@ class StoreManager {
           : basePlans;
 
         const loaded: DatabaseSchema = {
-          schemaVersion: 3,
+          schemaVersion: 4,
           settings,
           plans: plans.length > 0 ? plans : [...DEFAULT_PLANS],
           consumptions: parsed.consumptions ?? {},
           subscriptions: parsed.subscriptions ?? {},
           orders: parsed.orders ?? {},
           processedScrollIds: parsed.processedScrollIds ?? {},
+          catalogSelectedIds: parsed.catalogSelectedIds ?? {},
           lastTickAtMs: parsed.lastTickAtMs ?? {},
           visitorLinks: parsed.visitorLinks ?? {},
           admins: parsed.admins ?? [],
@@ -155,19 +168,25 @@ class StoreManager {
             rec.updatedAt = new Date().toISOString();
           }
         }
+        for (const rec of Object.values(loaded.consumptions)) {
+          if (typeof rec.catalogSelectCount !== 'number' || !Number.isFinite(rec.catalogSelectCount)) {
+            rec.catalogSelectCount = 0;
+          }
+        }
         return loaded;
       }
     } catch (err) {
       console.error('Failed to read store file, initializing fresh store:', err);
     }
     return {
-      schemaVersion: 3,
+      schemaVersion: 4,
       settings: { ...DEFAULT_SETTINGS },
       plans: [...DEFAULT_PLANS],
       consumptions: {},
       subscriptions: {},
       orders: {},
       processedScrollIds: {},
+      catalogSelectedIds: {},
       lastTickAtMs: {},
       visitorLinks: {},
       admins: [],
@@ -237,6 +256,7 @@ class StoreManager {
         displayName: profile?.displayName,
         accumulatedSeconds: 0,
         scrollCount: 0,
+        catalogSelectCount: 0,
         status: 'free',
         blockedReason: null,
         startedAt: now,
@@ -244,6 +264,9 @@ class StoreManager {
       };
       this.db.consumptions[actorId] = rec;
     } else {
+      if (typeof rec.catalogSelectCount !== 'number' || !Number.isFinite(rec.catalogSelectCount)) {
+        rec.catalogSelectCount = 0;
+      }
       if (profile?.userId && !rec.userId) rec.userId = profile.userId;
       if (profile?.email && !rec.email) rec.email = profile.email;
       if (profile?.displayName && !rec.displayName) rec.displayName = profile.displayName;
@@ -285,6 +308,8 @@ class StoreManager {
     const settings = this.db.settings;
     const maxSeconds = Math.max(1, Math.round(settings.timeLimitMinutes * 60));
     const maxScrolls = Math.max(1, settings.scrollLimitCount);
+    const maxCatalogSelections = Math.max(1, settings.catalogLimitCount ?? 2);
+    const catalogCount = rec.catalogSelectCount ?? 0;
     const activeSub = this.findActiveSubscription(rec.actorId, rec.userId);
 
     if (activeSub) {
@@ -294,7 +319,7 @@ class StoreManager {
       this.persist();
       return {
         allowed: true,
-        consumption: { ...rec },
+        consumption: { ...rec, catalogSelectCount: catalogCount },
         settings: { ...settings },
         activeSubscription: activeSub,
         plans: this.getPlans(false),
@@ -304,6 +329,8 @@ class StoreManager {
           remainingSeconds: Number.POSITIVE_INFINITY,
           maxScrolls,
           remainingScrolls: Number.POSITIVE_INFINITY,
+          maxCatalogSelections,
+          remainingCatalogSelections: Number.POSITIVE_INFINITY,
         },
       };
     }
@@ -311,10 +338,16 @@ class StoreManager {
     // If subscription expired or never existed, evaluate free limits
     const timeExceeded = settings.timeLimitEnabled && rec.accumulatedSeconds >= maxSeconds;
     const scrollExceeded = settings.scrollLimitEnabled && rec.scrollCount >= maxScrolls;
+    const catalogExceeded =
+      (settings.catalogLimitEnabled ?? true) && catalogCount > maxCatalogSelections;
 
-    if (timeExceeded || scrollExceeded) {
+    if (timeExceeded || scrollExceeded || catalogExceeded) {
       rec.status = 'blocked';
-      rec.blockedReason = timeExceeded ? 'time_limit' : 'scroll_limit';
+      rec.blockedReason = timeExceeded
+        ? 'time_limit'
+        : scrollExceeded
+          ? 'scroll_limit'
+          : 'catalog_limit';
     } else {
       // If previously subscribed (now expired) or limits were raised by admin, return to 'free'
       rec.status = 'free';
@@ -330,10 +363,13 @@ class StoreManager {
     const remainingScrolls = settings.scrollLimitEnabled
       ? Math.max(0, maxScrolls - rec.scrollCount)
       : Number.POSITIVE_INFINITY;
+    const remainingCatalogSelections = (settings.catalogLimitEnabled ?? true)
+      ? Math.max(0, maxCatalogSelections - catalogCount)
+      : Number.POSITIVE_INFINITY;
 
     return {
       allowed: rec.status === 'free',
-      consumption: { ...rec },
+      consumption: { ...rec, catalogSelectCount: catalogCount },
       settings: { ...settings },
       activeSubscription: null,
       plans: this.getPlans(false),
@@ -343,6 +379,8 @@ class StoreManager {
         remainingSeconds,
         maxScrolls,
         remainingScrolls,
+        maxCatalogSelections,
+        remainingCatalogSelections,
       },
     };
   }
@@ -391,6 +429,17 @@ class StoreManager {
             visitorRec.accumulatedSeconds
           );
           userRec.scrollCount = Math.max(userRec.scrollCount, visitorRec.scrollCount);
+          const visitorCatIds = this.db.catalogSelectedIds[params.visitorId] ?? [];
+          const userCatIds = this.db.catalogSelectedIds[params.userId] ?? [];
+          const mergedCatIds = Array.from(new Set([...userCatIds, ...visitorCatIds])).slice(0, 50);
+          if (mergedCatIds.length > 0) {
+            this.db.catalogSelectedIds[params.userId] = mergedCatIds;
+          }
+          userRec.catalogSelectCount = Math.max(
+            userRec.catalogSelectCount ?? 0,
+            visitorRec.catalogSelectCount ?? 0,
+            mergedCatIds.length
+          );
           if (Date.parse(visitorRec.startedAt) < Date.parse(userRec.startedAt)) {
             userRec.startedAt = visitorRec.startedAt;
           }
@@ -523,6 +572,56 @@ class StoreManager {
       rec.scrollCount = this.db.settings.scrollLimitEnabled
         ? Math.min(maxScrolls, rec.scrollCount + 1)
         : rec.scrollCount + 1;
+
+      return this.evaluateAndPersist(rec);
+    });
+  }
+
+  public async recordCatalogSelection(params: {
+    actorId: string;
+    actorType: 'user' | 'visitor';
+    userId?: string;
+    email?: string;
+    displayName?: string;
+    streamId: string;
+  }): Promise<AccessStateResponse> {
+    return withActorLock(params.actorId, () => {
+      const rec = this.ensureConsumption(params.actorId, params.actorType, {
+        userId: params.userId,
+        email: params.email,
+        displayName: params.displayName,
+      });
+
+      const currentState = this.evaluateAndPersist(rec);
+      if (!currentState.allowed || currentState.consumption.status === 'subscribed') {
+        return currentState;
+      }
+
+      if (!(this.db.settings.catalogLimitEnabled ?? true)) {
+        return currentState;
+      }
+
+      const maxCatalog = Math.max(1, this.db.settings.catalogLimitCount ?? 2);
+      const seen = this.db.catalogSelectedIds[params.actorId] ?? [];
+
+      // Re-opening one of the already selected free streams does not consume a new slot
+      if (seen.includes(params.streamId)) {
+        return currentState;
+      }
+
+      const currentCount = rec.catalogSelectCount ?? 0;
+      if (currentCount >= maxCatalog) {
+        // Attempting to open a stream beyond the allowed free selections locks immediately
+        rec.catalogSelectCount = maxCatalog + 1;
+        return this.evaluateAndPersist(rec);
+      }
+
+      seen.push(params.streamId);
+      if (seen.length > 50) {
+        seen.shift();
+      }
+      this.db.catalogSelectedIds[params.actorId] = seen;
+      rec.catalogSelectCount = Math.min(maxCatalog, Math.max(currentCount + 1, seen.length));
 
       return this.evaluateAndPersist(rec);
     });
@@ -667,6 +766,13 @@ class StoreManager {
         partial.scrollLimitCount <= 1000
           ? partial.scrollLimitCount
           : this.db.settings.scrollLimitCount,
+      catalogLimitCount:
+        typeof partial.catalogLimitCount === 'number' &&
+        Number.isInteger(partial.catalogLimitCount) &&
+        partial.catalogLimitCount >= 1 &&
+        partial.catalogLimitCount <= 1000
+          ? partial.catalogLimitCount
+          : (this.db.settings.catalogLimitCount ?? 2),
       timeLimitEnabled:
         typeof partial.timeLimitEnabled === 'boolean'
           ? partial.timeLimitEnabled
@@ -675,6 +781,10 @@ class StoreManager {
         typeof partial.scrollLimitEnabled === 'boolean'
           ? partial.scrollLimitEnabled
           : this.db.settings.scrollLimitEnabled,
+      catalogLimitEnabled:
+        typeof partial.catalogLimitEnabled === 'boolean'
+          ? partial.catalogLimitEnabled
+          : (this.db.settings.catalogLimitEnabled ?? true),
       updatedAt: new Date().toISOString(),
     };
 
@@ -755,14 +865,21 @@ class StoreManager {
       const now = new Date().toISOString();
       const rec = this.db.consumptions[actorId];
       if (rec) {
+        const activeSub = this.findActiveSubscription(rec.actorId, rec.userId);
+        if (activeSub) {
+          this.evaluateAndPersist(rec);
+          return;
+        }
         rec.accumulatedSeconds = 0;
         rec.scrollCount = 0;
+        rec.catalogSelectCount = 0;
         rec.status = 'free';
         rec.blockedReason = null;
         rec.startedAt = now;
         rec.updatedAt = now;
         this.db.lastTickAtMs[actorId] = 0;
         this.db.processedScrollIds[actorId] = [];
+        this.db.catalogSelectedIds[actorId] = [];
         this.evaluateAndPersist(rec);
       }
     });
